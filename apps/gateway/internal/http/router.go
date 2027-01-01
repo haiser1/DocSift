@@ -37,8 +37,8 @@ func NewRouter(deps RouterDeps) http.Handler {
 	if deps.Config != nil && deps.Config.WebBaseURL != "" {
 		r.Use(cors.Handler(cors.Options{
 			AllowedOrigins:   []string{deps.Config.WebBaseURL},
-			AllowedMethods:   []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions},
-			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-Request-Id"},
+			AllowedMethods:   []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-Job-Token", "X-Request-Id"},
 			ExposedHeaders:   []string{"X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"},
 			AllowCredentials: true,
 			MaxAge:           300,

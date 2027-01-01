@@ -181,6 +181,19 @@ func TestRouterJWTAuthAndCORS(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodOptions, "/v1/api-keys", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("Access-Control-Request-Method", http.MethodPatch)
+	req.Header.Set("Access-Control-Request-Headers", "X-Job-Token")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if methods := rec.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(methods, http.MethodPatch) {
+		t.Errorf("preflight allowed methods %q missing PATCH", methods)
+	}
+	if headers := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(headers, "X-Job-Token") {
+		t.Errorf("preflight allowed headers %q missing X-Job-Token", headers)
+	}
+
+	req = httptest.NewRequest(http.MethodOptions, "/v1/api-keys", nil)
 	req.Header.Set("Origin", "http://evil.example.com")
 	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
 	rec = httptest.NewRecorder()

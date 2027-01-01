@@ -69,6 +69,7 @@ services:
     build:
       context: ./apps/worker
     environment:
+      DATABASE_URL: postgres://docsift:docsift@postgres:5432/docsift?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       LOCAL_STORAGE_PATH: /data/docsift-storage
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}

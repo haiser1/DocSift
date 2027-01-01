@@ -27,7 +27,10 @@ logs:
 	$(COMPOSE) logs -f --tail=100
 
 migrate:
-	$(COMPOSE) exec -T postgres psql -U docsift -d docsift -v ON_ERROR_STOP=1 < db/migrations/0001_init.sql
+	@for f in db/migrations/*.sql; do \
+		echo "Applying $$f"; \
+		$(COMPOSE) exec -T postgres psql -U docsift -d docsift -v ON_ERROR_STOP=1 < "$$f" || exit 1; \
+	done
 
 gateway-lint:
 	cd apps/gateway && test -z "$$(gofmt -l .)" && go vet ./...
