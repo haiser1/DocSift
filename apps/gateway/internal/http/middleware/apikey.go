@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/docsift/gateway/internal/http/httpx"
@@ -40,6 +41,22 @@ func APIKeyAuth(store APIKeyAuthenticator, limiter Limiter, logger *slog.Logger)
 			ctx := WithUser(r.Context(), principal.User)
 			ctx = withAPIKey(ctx, principal)
 			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+const ScopeSanitizeWrite = "sanitize:write"
+
+// RequireScope enforces the scope on API-key principals; JWT sessions pass through.
+func RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := APIKeyFromContext(r.Context())
+			if !ok || slices.Contains(principal.Scopes, scope) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			httpx.WriteError(w, r, http.StatusForbidden, "insufficient_scope", "API key lacks required scope")
 		})
 	}
 }

@@ -32,7 +32,6 @@ func NewRouter(deps RouterDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID)
 	r.Use(middleware.ResponseRequestID)
-	r.Use(chimw.RealIP)
 	r.Use(chimw.Logger)
 	r.Use(middleware.Recoverer(deps.Logger))
 	r.Use(chimw.Timeout(30 * time.Second))
@@ -75,8 +74,10 @@ func NewRouter(deps RouterDeps) http.Handler {
 		}
 		r.With(middleware.IPRateLimit(deps.Limiter, "demo_sanitize", demoRPM, deps.Logger)).
 			Post("/demo/sanitize", deps.DemoSanitize.Create)
-		r.With(middleware.RequireAuth(deps.Tokens, deps.APIKeyAuth, deps.Limiter, deps.Logger)).
-			Post("/sanitize", deps.Sanitize.Upload)
+		r.With(
+			middleware.RequireAuth(deps.Tokens, deps.APIKeyAuth, deps.Limiter, deps.Logger),
+			middleware.RequireScope(middleware.ScopeSanitizeWrite),
+		).Post("/sanitize", deps.Sanitize.Upload)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireJWT(deps.Tokens))
