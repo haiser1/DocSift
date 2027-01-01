@@ -7,7 +7,7 @@ Source of truth: `implementation_plan.md` and `AGENTS.md`. This file splits the 
 - **A — Backend / Worker (critical path):** `apps/gateway`, `apps/worker`, `db/`, `docker-compose.yml` (backend services), Makefile backend targets.
 - **B — Web / UI + Evaluation:** `apps/web`, `contracts/`, `benchmarks/`, final README and demo video.
 
-**Starting state note:** Phase 1 foundation exists (OAuth/JWT, API keys, rate limiter, R2/local storage + TTL sweeper, `/healthz`, `/readyz`). The sanitize/demo/jobs/SSE/artifacts/integrations routes, worker pipeline, `apps/web`, migration for `user_integrations`/`xray_object_key`, and benchmark harness do **not** exist yet. A0–A2 and A10 cover the gateway gap; B0–B7 cover the UI against mocks.
+**Starting state note:** Phase 1 foundation plus upload intake exist (OAuth/JWT, API keys, rate limiter, R2/local storage + TTL sweeper, `/healthz`, `/readyz`, `POST /v1/sanitize`, `POST /v1/demo/sanitize`, embedded demo samples, migrations `0001`–`0003` including `xray_object_key`/`demo_token_hash`/`user_integrations`/`markdown_object_key`). The jobs/SSE/artifacts/integrations routes, worker pipeline, `apps/web`, and benchmark harness do **not** exist yet. A2 and the remaining worker/UI tasks cover the gap; B0–B7 cover the UI against mocks.
 
 ## Async working rules
 
@@ -54,9 +54,9 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 
 ### A2 — Gateway: jobs, SSE proxy, artifacts, delete
 - **Owner:** A · **Est:** 2.5d · **Depends:** A0 · **Target:** Jan 23
-- `GET /v1/jobs` (JWT, own jobs); `GET /v1/jobs/{id}` (owner JWT / API key / demo token); `GET /v1/jobs/{id}/stream` SSE proxy (owner via cookie, header, or `?token=`; subscribe to pub/sub, heartbeat, close on terminal state, disable buffering); `GET /v1/artifacts/{id}/{clean|xray|markdown|report}` (ownership check; local stream or R2 presign); `DELETE /v1/jobs/{id}` (delete raw/clean/xray/report objects + soft-delete).
-- Return 404 for non-owner (no existence leak). Extend TTL sweeper/repo to also delete `xray_object_key`.
-- Tests: cross-user and cross-key ownership, demo token scope, artifact 404, SSE proxy with fake Redis, sweeper includes xray.
+- `GET /v1/jobs` (JWT, own jobs); `GET /v1/jobs/{id}` (owner JWT / API key / demo token); `GET /v1/jobs/{id}/stream` SSE proxy (owner via cookie, header, or `?token=`; subscribe to pub/sub, heartbeat, close on terminal state, disable buffering); `GET /v1/artifacts/{id}/{clean|xray|markdown|report}` (ownership check; local stream or R2 presign); `DELETE /v1/jobs/{id}` (delete raw/clean/xray/markdown/report objects + soft-delete).
+- Return 404 for non-owner (no existence leak). TTL sweeper already deletes `raw`/`clean`/`xray`/`markdown`/`report` keys; reuse that cleanup for manual delete.
+- Tests: cross-user and cross-key ownership, demo token scope, artifact 404, SSE proxy with fake Redis, sweeper includes xray/markdown.
 - **Done:** `go test ./...` passes with ownership matrix covered.
 
 ### A3 — Worker: sandbox, plugin layout, queue consumer, DB writes
@@ -210,7 +210,7 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 
 ### A15 — Security audit and fixes
 - **Owner:** A · **Est:** 2d · **Depends:** feature freeze · **Target:** Mar 3
-- Verify + test: magic bytes and PDF bomb guards, body caps, path traversal, ownership matrix (JWT/API key/demo token) across jobs/artifacts/delete, TTL sweeper deletes all four objects, no raw bytes in Redis, API-key/refresh-token hash-only storage, public demo + per-key rate limits, Composio callback state and webhook signature, CORS/security headers, graceful shutdown, R2 and local fallback, no PyMuPDF/AGPL in lockfiles, secret grep.
+- Verify + test: magic bytes and PDF bomb guards, body caps, path traversal, ownership matrix (JWT/API key/demo token) across jobs/artifacts/delete, TTL sweeper deletes raw/clean/xray/markdown/report objects, no raw bytes in Redis, API-key/refresh-token hash-only storage, public demo + per-key rate limits, API-key scope enforcement, direct peer IP rate limiting (no forwarded-header trust), HTTP read/write timeouts, enqueue-failure cleanup, Composio callback state and webhook signature, CORS/security headers, graceful shutdown, R2 and local fallback, no PyMuPDF/AGPL in lockfiles, secret grep.
 - Write findings, fixes, and residual risks to `docs/security-audit.md`; fix all high/critical gaps and add regression tests.
 - **Done:** `make lint && make test` green; audit doc committed; no unresolved critical/high findings.
 

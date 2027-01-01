@@ -4,19 +4,20 @@
 
 See `AGENTS.md` and `implementation_plan.md` for the binding architecture, security invariants, and full roadmap.
 
-## Status: Phase 1 complete
+## Status: Phase 1 complete; upload intake implemented
 
-Phase 1 delivers the foundation and auth layer:
+Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake:
 
 - Monorepo scaffolding, `docker-compose.yml` (Go gateway, Python worker placeholder, PostgreSQL, Redis), SQL migrations.
-- Go `chi` gateway with `healthz` / `readyz`.
+- Go `chi` gateway with `healthz` / `readyz` and 30-second read/write HTTP timeouts.
 - Google OAuth 2.0 (state + PKCE) + short-lived (15m) HS256 access JWT cookie, rotating SHA-256-hashed refresh tokens (7d).
 - API key management (`ds_live_<prefix8>_<secret>`); only SHA-256 hashes are stored, plaintext is shown once.
 - Redis fixed-window rate limiter (hashed IP keys for auth, per-key RPM for API key auth).
 - Cloudflare R2 storage adapter with automatic local-disk fallback (+ structured warning) and a 15-minute TTL sweeper for expired jobs.
+- Upload intake: `POST /v1/demo/sanitize` (public, per-IP limited, multipart or built-in samples) and `POST /v1/sanitize` (JWT or API key with `sanitize:write`). Magic-byte validation, PDF page parsing, raw object storage, job row persistence, metadata-only Redis Stream enqueue, and six embedded demo samples seeded at startup.
 - Python worker scaffold (Redis connectivity only; sanitizer pipeline arrives in Phase 2).
 
-Upload/sanitize endpoints, job persistence, SSE streaming, artifacts, and the Next.js UI are intentionally not built yet.
+Job reads, SSE streaming, artifacts, integration routes, delete, the sanitizer pipeline, and the Next.js UI are intentionally not built yet.
 
 ## Quickstart
 
@@ -34,7 +35,7 @@ curl http://localhost:8080/readyz
 
 PostgreSQL is exposed on `localhost:5440` and Redis on `localhost:6380`. Migrations in `db/migrations` are applied automatically on a fresh Postgres volume; re-apply with `make migrate`.
 
-## Phase 1 API
+## Implemented API
 
 | Method & Path | Auth | Description |
 | :--- | :--- | :--- |
@@ -43,11 +44,13 @@ PostgreSQL is exposed on `localhost:5440` and Redis on `localhost:6380`. Migrati
 | `GET /v1/auth/google/login` | Public, IP rate limited | Redirects to Google OAuth with `state` + PKCE S256. |
 | `GET /v1/auth/google/callback` | Public | Verifies state/PKCE, verifies the Google ID token (`email_verified=true`), upserts the user, sets auth cookies, redirects to `${WEB_BASE_URL}/settings/api-keys?auth=success`. |
 | `POST /v1/auth/refresh` | Refresh cookie | Rotates the refresh token and issues a new access JWT. |
-| `POST /v1/auth/logout` | Refresh cookie | Revokes the refresh token and clears auth cookies. |
+| `POST /v1/auth/logout` | Refresh cookie | Revokes the refresh token and clears auth cookies; on revocation failure returns 500 and keeps cookies. |
 | `GET /v1/auth/me` | JWT | Current user profile. |
-| `POST /v1/api-keys` | JWT | Create a key. Body: `{"name":"ci","expires_in_days":90,"rate_limit_rpm":30}` (`expires_in_days` 1–365 default 90; `rate_limit_rpm` 1–600 default 30). Plaintext `key` is returned once. |
+| `POST /v1/api-keys` | JWT | Create a key. Body: `{"name":"ci","expires_in_days":90,"rate_limit_rpm":30}` (`expires_in_days` 1–365 default 90; `rate_limit_rpm` 1–600 default 30; default scopes `sanitize:write`, `jobs:read`). Plaintext `key` is returned once. |
 | `GET /v1/api-keys` | JWT | List active keys (prefix, scopes, limits, `last_used_at`, expiry only). |
 | `DELETE /v1/api-keys/{id}` | JWT | Revoke a user-owned key. |
+| `POST /v1/demo/sanitize` | Public, IP rate limited | Upload (max 5 MB / 3 pages) or request a built-in `sample_id`; returns `202 {job_id, job_token}`. |
+| `POST /v1/sanitize` | JWT or API key (`sanitize:write`) | Multipart PDF/image upload up to 25 MB / 500 PDF pages (images unrestricted by page count); stores raw bytes, inserts a job, enqueues metadata-only JSON, returns `202 {job_id}`. |
 
 Errors use `{"error":{"code":"...","message":"...","request_id":"..."}}`. All responses send `X-Request-Id`; all `/v1/` responses send `Cache-Control: no-store`.
 
@@ -56,14 +59,14 @@ Errors use `{"error":{"code":"...","message":"...","request_id":"..."}}`. All re
 - Access JWT: `HS256`, 15 minutes, HttpOnly/Secure/SameSite=Lax cookie `ds_access` (or `Authorization: Bearer <jwt>` for non-browser clients).
 - Refresh token: opaque 32-byte random value in HttpOnly cookie `ds_refresh` (path `/v1/auth`), stored as SHA-256 only, rotated atomically on refresh.
 - OAuth state cookie: HMAC-SHA256 signed payload holding `state` + PKCE verifier, 10-minute TTL, path `/v1/auth/google`.
-- API keys: `ds_live_<prefix8>_<43-char base62 secret>`. Only `key_prefix` and `SHA-256(full_key)` are stored. The API-key auth middleware (`Authorization: Bearer ds_live_...` or `X-API-Key`) applies each key's per-minute limit and is wired into upload routes in Phase 2.
+- API keys: `ds_live_<prefix8>_<43-char base62 secret>`. Only `key_prefix` and `SHA-256(full_key)` are stored. The API-key auth middleware (`Authorization: Bearer ds_live_...` or `X-API-Key`) applies each key's per-minute limit; `POST /v1/sanitize` additionally requires the `sanitize:write` scope (missing scope returns `403 insufficient_scope`).
 - Google OAuth requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and the redirect URI registered as `${PUBLIC_BASE_URL}/v1/auth/google/callback`. Without credentials, login returns `503 oauth_not_configured`.
 
 ## Storage, TTL, and local fallback
 
 - If all of `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` are set, the gateway uses Cloudflare R2 (S3-compatible endpoint, path-style).
 - If any is missing, it falls back to local disk at `LOCAL_STORAGE_PATH` (`/data/docsift-storage` in Compose), logs `storage.mode=local_fallback`, creates the directory with `0700`, writes files atomically with `0600`, and rejects path-traversal keys.
-- `DEFAULT_TTL_HOURS` defaults to `24` and must be within `1–168`. The TTL sweeper runs every `TTL_SWEEP_INTERVAL` (default `15m`): it deletes `raw`/`clean`/`report` objects for jobs past `expires_at` and only then marks `deleted_at`. A failed object delete leaves the job for the next pass.
+- `DEFAULT_TTL_HOURS` defaults to `24` and must be within `1–168`. The TTL sweeper runs every `TTL_SWEEP_INTERVAL` (default `15m`): it deletes `raw`/`clean`/`xray`/`markdown`/`report` objects for jobs past `expires_at` and only then marks `deleted_at`. A failed object delete leaves the job for the next pass.
 - Object keys are generated from random UUIDs (`security.NewObjectKey`), never user filenames.
 
 ## Development
@@ -73,7 +76,7 @@ make lint          # gofmt check + go vet (gateway)
 make test          # go test (gateway) + pytest (worker, via uv)
 make fmt           # gofmt -w
 make dev           # docker compose up --build
-make migrate       # re-apply db/migrations/0001_init.sql
+make migrate       # re-apply all db/migrations/*.sql in order
 ```
 
 Run the gateway locally without Docker:
@@ -97,10 +100,11 @@ uv run --extra dev pytest
 ## Honest security limits (current)
 
 - DocSift does not claim to be "100% immune" to prompt injection or document attacks. Detection is best-effort; outputs should still be treated as untrusted.
-- No document sanitization, CDR, or AI audit pipeline exists yet (Phase 2+). The worker only checks Redis connectivity.
+- Upload intake exists, but no document sanitization, CDR, or AI audit pipeline exists yet (Phase 2+). The worker only checks Redis connectivity.
 - The TTL sweeper runs inside the gateway process; if the gateway is not running, expired objects are not purged (configure an R2 lifecycle rule as a safety net).
 - Rate limiting fails **open** when Redis is unreachable (logged as `ratelimit.backend_error`) so auth stays available; switch to fail-closed if abuse becomes a concern.
-- `chi` `RealIP` trusts `X-Forwarded-For` / `X-Real-IP` headers. Deploy behind a trusted reverse proxy that overwrites these headers, otherwise client-IP rate limiting can be spoofed.
+- Client IP rate limits use the direct TCP peer address; `X-Forwarded-For` / `X-Real-IP` are ignored. Behind a reverse proxy, all clients share the proxy's IP and rate limits until trusted-proxy support is added.
+- HTTP read and write timeouts are 30 seconds. The future SSE stream handler must extend its write deadline (e.g. via `http.ResponseController`) so long-lived streams are not cut off.
 - `JWT_SECRET` is required when `ENV=production`. In development an ephemeral random secret is generated if unset, so sessions do not survive restarts.
 - Local-disk fallback is protected by filesystem permissions (`0700`/`0600`) but is not encrypted at rest.
 - OAuth refresh-token reuse detection is not implemented: a revoked/rotated token is rejected, but it does not revoke the whole session family.

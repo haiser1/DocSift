@@ -7,7 +7,7 @@ Binding operating contract for AI agents and humans in **DocSift**. Read this fi
 - `apps/gateway/` — Go (`chi`) HTTP gateway: OAuth/JWT, API keys, rate limits, R2/local storage, TTL sweeper. See `apps/gateway/AGENTS.md`.
 - `apps/worker/` — Python 3.12 isolated sanitizer worker; Phase 1 placeholder, pipeline planned. See `apps/worker/AGENTS.md`.
 - `apps/web/` — Next.js 16 UI (TypeScript, Tailwind); not scaffolded yet. See `apps/web/AGENTS.md`.
-- `db/migrations/` — idempotent PostgreSQL migrations (`0001_init.sql`, `0002_phase2.sql`).
+- `db/migrations/` — idempotent PostgreSQL migrations (`0001_init.sql`, `0002_phase2.sql`, `0003_markdown_object_key.sql`).
 - `contracts/` — shared API contract: [`openapi.yaml`](contracts/openapi.yaml), [`sse-events.md`](contracts/sse-events.md), [`mocks/`](contracts/mocks/), [`README.md`](contracts/README.md).
 - `docker-compose.yml`, `Makefile` — local stack and task entrypoints.
 - [`DESIGN.md`](DESIGN.md) — binding UI design system; [`implementation_plan.md`](implementation_plan.md) — architecture and roadmap; [`TASKS.md`](TASKS.md) — task split; [`README.md`](README.md) — honest status and limits.
@@ -23,7 +23,7 @@ Binding operating contract for AI agents and humans in **DocSift**. Read this fi
 
 ## Git and PR workflow
 
-- GitHub Flow: short-lived branch -> Pull Request -> **Squash and Merge** to `main`. Never push directly to `main`. No long-lived `dev` branch.
+- GitHub Flow: short-lived branch -> Pull Request -> **Squash and Merge** to `master`. Never push directly to `master`. No long-lived `dev` branch.
 - Branch prefixes: `be/`, `worker/`, `fe/`, `contracts/`, `docs/`, `chore/`.
 - Conventional Commits scoped to the domain: `feat(gateway): ...`, `fix(worker): ...`, `feat(web): ...`, `chore(contracts): ...`, `docs: ...`, `ci: ...`.
 - **1 PR = 1 domain** (exception: a small contract-sync PR updating `contracts/` + mocks/types together). Do not mix gateway and web changes.
