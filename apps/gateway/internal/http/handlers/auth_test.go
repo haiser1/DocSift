@@ -22,7 +22,7 @@ import (
 
 const testSecret = "0123456789abcdef0123456789abcdef"
 
-var fixedNow = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+var fixedNow = time.Now().UTC().Truncate(time.Second)
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -495,6 +495,23 @@ func TestLogoutRevokesRefreshAndClearsCookies(t *testing.T) {
 	for _, name := range []string{security.AccessCookieName, security.RefreshCookieName} {
 		if c := findCookie(rec, name); c == nil || c.MaxAge >= 0 {
 			t.Errorf("cookie %s not cleared: %+v", name, c)
+		}
+	}
+}
+
+func TestLogoutReturns500WhenRevokeFails(t *testing.T) {
+	store := &fakeAuthStore{revokeErr: errors.New("db down")}
+	auth, _ := newTestAuth(store, &fakeProvider{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: security.RefreshCookieName, Value: "refresh-token"})
+	rec := httptest.NewRecorder()
+	auth.Logout(rec, req)
+	if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Error.Code != "internal_error" {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	for _, name := range []string{security.AccessCookieName, security.RefreshCookieName} {
+		if c := findCookie(rec, name); c != nil {
+			t.Errorf("cookie %s cleared despite revoke failure: %+v", name, c)
 		}
 	}
 }
