@@ -7,6 +7,36 @@ import (
 	"github.com/docsift/gateway/internal/model"
 )
 
+func (s *Store) CreateJob(ctx context.Context, in model.JobCreate) (model.Job, error) {
+	var job model.Job
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO jobs (
+			user_id, api_key_id, client_ip_hash, filename_sanitized, mime_type,
+			file_size_bytes, page_count, profile, status, storage_backend,
+			raw_object_key, demo_token_hash, ttl_hours, expires_at
+		)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, 'queued', $9, $10, $11, $12, $13)
+		RETURNING id::text, created_at`,
+		in.UserID,
+		in.APIKeyID,
+		in.ClientIPHash,
+		in.FilenameSanitized,
+		in.MimeType,
+		in.FileSizeBytes,
+		in.PageCount,
+		in.Profile,
+		in.StorageBackend,
+		in.RawObjectKey,
+		in.DemoTokenHash,
+		in.TTLHours,
+		in.ExpiresAt,
+	).Scan(&job.ID, &job.CreatedAt)
+	if err != nil {
+		return model.Job{}, fmt.Errorf("create job: %w", err)
+	}
+	return job, nil
+}
+
 func (s *Store) ListExpiredJobs(ctx context.Context, limit int) ([]model.ExpiredJob, error) {
 	if limit <= 0 {
 		limit = 100

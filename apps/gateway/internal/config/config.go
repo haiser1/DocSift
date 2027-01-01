@@ -37,6 +37,7 @@ type Config struct {
 	DefaultTTLHours  int
 	TTLSweepInterval time.Duration
 	AuthRateLimitRPM int
+	DemoRateLimitRPM int
 
 	LocalStoragePath  string
 	R2AccountID       string
@@ -148,6 +149,15 @@ func Load() (Config, error) {
 		return Config{}, errors.New("AUTH_RATE_LIMIT_RPM must be between 1 and 10000")
 	}
 	cfg.AuthRateLimitRPM = authRPM
+
+	demoRPM, err := envInt("DEMO_RATE_LIMIT_RPM", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	if demoRPM < 1 || demoRPM > 10000 {
+		return Config{}, errors.New("DEMO_RATE_LIMIT_RPM must be between 1 and 10000")
+	}
+	cfg.DemoRateLimitRPM = demoRPM
 
 	return cfg, nil
 }

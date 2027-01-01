@@ -9,7 +9,7 @@ import (
 var envKeys = []string{
 	"ENV", "PORT", "DATABASE_URL", "REDIS_URL", "PUBLIC_BASE_URL", "WEB_BASE_URL",
 	"JWT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URL",
-	"COOKIE_SECURE", "DEFAULT_TTL_HOURS", "TTL_SWEEP_INTERVAL", "AUTH_RATE_LIMIT_RPM",
+	"COOKIE_SECURE", "DEFAULT_TTL_HOURS", "TTL_SWEEP_INTERVAL", "AUTH_RATE_LIMIT_RPM", "DEMO_RATE_LIMIT_RPM",
 	"LOCAL_STORAGE_PATH", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME",
 }
 
@@ -32,6 +32,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.TTLSweepInterval != 15*time.Minute {
 		t.Errorf("TTLSweepInterval = %v, want 15m", cfg.TTLSweepInterval)
+	}
+	if cfg.DemoRateLimitRPM != 10 {
+		t.Errorf("DemoRateLimitRPM = %d, want 10", cfg.DemoRateLimitRPM)
 	}
 	if cfg.UseR2() {
 		t.Error("UseR2() = true with empty R2 env, want false")
@@ -60,6 +63,18 @@ func TestLimitersClampAndValidation(t *testing.T) {
 	cfg, err := Load()
 	if err != nil || cfg.DefaultTTLHours != 168 {
 		t.Fatalf("DEFAULT_TTL_HOURS=168: cfg=%+v err=%v", cfg.DefaultTTLHours, err)
+	}
+
+	for _, raw := range []string{"0", "-1", "10001", "abc"} {
+		t.Setenv("DEMO_RATE_LIMIT_RPM", raw)
+		if _, err := Load(); err == nil {
+			t.Errorf("DEMO_RATE_LIMIT_RPM=%q: expected error", raw)
+		}
+	}
+	t.Setenv("DEMO_RATE_LIMIT_RPM", "25")
+	cfg, err = Load()
+	if err != nil || cfg.DemoRateLimitRPM != 25 {
+		t.Fatalf("DEMO_RATE_LIMIT_RPM=25: cfg=%+v err=%v", cfg.DemoRateLimitRPM, err)
 	}
 }
 

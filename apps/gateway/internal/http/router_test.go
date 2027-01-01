@@ -35,6 +35,14 @@ func (stubStore) CreateAPIKey(context.Context, model.APIKeyCreate) (model.APIKey
 func (stubStore) ListAPIKeys(context.Context, string) ([]model.APIKey, error) { return nil, nil }
 func (stubStore) RevokeAPIKey(context.Context, string, string) error          { return nil }
 func (stubStore) Ping(context.Context) error                                  { return nil }
+func (stubStore) AuthenticateAPIKey(context.Context, string) (model.APIKeyPrincipal, error) {
+	return model.APIKeyPrincipal{
+		APIKeyID:     "key-1",
+		KeyPrefix:    "abcd1234",
+		RateLimitRPM: 60,
+		User:         model.User{ID: "user-1", Email: "alice@example.com"},
+	}, nil
+}
 
 type stubProvider struct{ configured bool }
 
@@ -78,10 +86,13 @@ func newTestRouter(t *testing.T, provider handlers.OAuthProvider) (http.Handler,
 		Now:         time.Now,
 	}
 	return NewRouter(RouterDeps{
-		Config:  cfg,
-		Tokens:  tokens,
-		Auth:    authHandler,
-		APIKeys: handlers.NewAPIKeys(store, nil),
+		Config:       cfg,
+		Tokens:       tokens,
+		APIKeyAuth:   store,
+		Auth:         authHandler,
+		APIKeys:      handlers.NewAPIKeys(store, nil),
+		Sanitize:     &handlers.Sanitize{},
+		DemoSanitize: &handlers.DemoSanitize{},
 		Health: &handlers.Health{
 			DB:      store,
 			Redis:   stubPinger{},
@@ -140,6 +151,52 @@ func TestRouterHealthAndErrors(t *testing.T) {
 	}
 	if body := decodeRouterError(t, rec); body.Error.Code != "oauth_not_configured" {
 		t.Errorf("login body = %+v", body)
+	}
+}
+
+func TestRouterSanitizeRoutes(t *testing.T) {
+	router, tokens := newTestRouter(t, stubProvider{configured: true})
+
+	postPlain := func(headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", strings.NewReader("x"))
+		req.Header.Set("Content-Type", "text/plain")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := postPlain(nil)
+	if rec.Code != http.StatusUnauthorized || decodeRouterError(t, rec).Error.Code != "unauthorized" {
+		t.Errorf("unauthenticated /v1/sanitize status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	jwt, err := tokens.IssueAccess("user-1", "alice@example.com", "Alice", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postPlain(map[string]string{"Authorization": "Bearer " + jwt})
+	if rec.Code != http.StatusBadRequest || decodeRouterError(t, rec).Error.Code != "invalid_content_type" {
+		t.Errorf("JWT /v1/sanitize status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	full, _, _, err := security.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postPlain(map[string]string{"X-API-Key": full})
+	if rec.Code != http.StatusBadRequest || decodeRouterError(t, rec).Error.Code != "invalid_content_type" {
+		t.Errorf("API key /v1/sanitize status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	demoReq := httptest.NewRequest(http.MethodPost, "/v1/demo/sanitize", strings.NewReader("x"))
+	demoReq.Header.Set("Content-Type", "text/plain")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, demoReq)
+	if rec.Code != http.StatusBadRequest || decodeRouterError(t, rec).Error.Code != "invalid_content_type" {
+		t.Errorf("demo route status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
