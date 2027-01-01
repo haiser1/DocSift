@@ -1,0 +1,18 @@
+# Default fallback for unmatched paths; last matching pattern wins.
+* @haiser1
+
+/.github/ @haiser1
+/apps/gateway/ @haiser1
+/apps/worker/ @haiser1
+/db/migrations/ @haiser1
+/docker-compose.yml @haiser1
+/Makefile @haiser1
+
+/apps/web/ @maulanaadib
+/DESIGN.md @maulanaadib
+
+/contracts/ @haiser1 @maulanaadib
+/AGENTS.md @haiser1 @maulanaadib
+/CLAUDE.md @haiser1 @maulanaadib
+/README.md @haiser1 @maulanaadib
+/implementation_plan.md @haiser1 @maulanaadib

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "rate limit exceeded, try again later",
+    "request_id": "localhost/9f8e7d6c5b4a"
+  }
+}

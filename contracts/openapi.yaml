@@ -1,0 +1,1469 @@
+openapi: 3.1.0
+info:
+  title: DocSift API
+  version: 1.0.0
+  description: |
+    Shared contract for the DocSift gateway (`apps/gateway`) and consumers (`apps/web`, worker).
+    Phase 1 endpoints (health, auth, API keys) are implemented; sanitize/jobs/SSE/artifacts/integrations
+    are defined here for the Phase 2/3 implementation. See `contracts/sse-events.md` for stream details.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local gateway (docker compose)
+tags:
+  - name: Health
+    description: Liveness and readiness probes.
+  - name: Auth
+    description: Google OAuth, session refresh, logout, current user.
+  - name: API Keys
+    description: API key creation, listing, and revocation.
+  - name: Sanitize
+    description: Public demo and authenticated document uploads.
+  - name: Jobs
+    description: Job status, findings, SSE stream, and deletion.
+  - name: Artifacts
+    description: Clean, X-Ray, Safe Markdown, and report downloads.
+  - name: Integrations
+    description: Composio alert integrations (Connect Link flows).
+  - name: Webhooks
+    description: Signed inbound webhooks.
+
+paths:
+  /healthz:
+    get:
+      operationId: healthLive
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /readyz:
+    get:
+      operationId: healthReady
+      tags: [Health]
+      summary: Readiness probe (PostgreSQL, Redis, storage)
+      security: []
+      responses:
+        '200':
+          description: All dependencies are ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: One or more dependencies are unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyErrorResponse'
+
+  /v1/auth/google/login:
+    get:
+      operationId: authGoogleLogin
+      tags: [Auth]
+      summary: Start Google OAuth 2.0 login with state + PKCE
+      description: Sets the signed `ds_oauth_state` cookie (10m) and redirects to Google.
+      security: []
+      responses:
+        '302':
+          description: Redirect to Google OAuth consent screen.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Google OAuth is not configured (`oauth_not_configured`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/google/callback:
+    get:
+      operationId: authGoogleCallback
+      tags: [Auth]
+      summary: Google OAuth callback
+      security: []
+      description: |
+        Verifies state + PKCE, exchanges the code, requires `email_verified=true`, upserts the user,
+        sets `ds_access` (15m) and `ds_refresh` (7d, path `/v1/auth`) cookies, and redirects to
+        `${WEB_BASE_URL}/settings/api-keys?auth=success` (or `?auth=error&reason=<code>`).
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirect to the web app with success or error query params.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '503':
+          description: Google OAuth is not configured (`oauth_not_configured`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/refresh:
+    post:
+      operationId: authRefresh
+      tags: [Auth]
+      summary: Rotate refresh token and issue a new access JWT
+      security:
+        - refreshCookieAuth: []
+      responses:
+        '200':
+          description: New auth cookies issued; returns the current user.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          description: Missing, invalid, expired, or revoked refresh token (`invalid_refresh_token`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/logout:
+    post:
+      operationId: authLogout
+      tags: [Auth]
+      summary: Revoke the refresh token and clear auth cookies
+      security: []
+      responses:
+        '204':
+          description: Logged out; `ds_access` and `ds_refresh` cookies cleared.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/me:
+    get:
+      operationId: authMe
+      tags: [Auth]
+      summary: Current authenticated user
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current user profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/api-keys:
+    get:
+      operationId: listApiKeys
+      tags: [API Keys]
+      summary: List active API keys for the current user
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Active API keys (metadata only, never plaintext or hashes).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIKeyListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createApiKey
+      tags: [API Keys]
+      summary: Create an API key (plaintext returned once)
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAPIKeyRequest'
+      responses:
+        '201':
+          description: Newly created key; `key` is shown only in this response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIKeyCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/api-keys/{id}:
+    delete:
+      operationId: revokeApiKey
+      tags: [API Keys]
+      summary: Revoke a user-owned API key
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/APIKeyId'
+      responses:
+        '204':
+          description: API key revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/demo/sanitize:
+    post:
+      operationId: demoSanitize
+      tags: [Sanitize]
+      summary: Public demo upload or 1-click sample (rate limited)
+      description: |
+        Unauthenticated, per-IP rate limited. Max 5 MB / 3 pages. Accepts a multipart upload or a
+        JSON request with a built-in `sample_id`. Returns a job token that scopes access to this job.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemoSanitizeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DemoMultipartRequest'
+      responses:
+        '202':
+          description: Job accepted.
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemoSanitizeAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/sanitize:
+    post:
+      operationId: sanitize
+      tags: [Sanitize]
+      summary: Upload a document for sanitization (authenticated)
+      description: |
+        Multipart upload. Accepts JWT cookies/bearer or API key. Stores raw bytes under a random
+        UUID key, inserts a job, and enqueues metadata-only JSON on Redis Stream `docsift:jobs`.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SanitizeRequest'
+      responses:
+        '202':
+          description: Job accepted and queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanitizeAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/jobs:
+    get:
+      operationId: listJobs
+      tags: [Jobs]
+      summary: List the current user's jobs
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Jobs owned by the authenticated user, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/jobs/{id}:
+    get:
+      operationId: getJob
+      tags: [Jobs]
+      summary: Get job status, findings, metrics, and artifact metadata
+      description: Owner only (JWT, owning API key, or demo job token). Non-owner returns 404.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteJob
+      tags: [Jobs]
+      summary: Delete a job and its stored objects immediately
+      description: Owner only. Deletes raw/clean/xray/report objects then soft-deletes the job row.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '204':
+          description: Job deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/jobs/{id}/stream:
+    get:
+      operationId: streamJob
+      tags: [Jobs]
+      summary: SSE progress stream for a job
+      description: |
+        Server-Sent Events (`text/event-stream`). Event names and payloads are defined in
+        `contracts/sse-events.md`. Demo jobs must pass `?token=<job_token>`; JWT jobs use the
+        `ds_access` cookie. Stream ends with a `done` event on terminal state.
+      security:
+        - cookieAuth: []
+        - demoQueryToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - name: token
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Demo job token (`job_token`) for unauthenticated jobs.
+      responses:
+        '200':
+          description: "SSE stream (`progress`, `finding`, `done` events; `: ping` heartbeats)."
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-cache
+            X-Accel-Buffering:
+              schema:
+                type: string
+                const: 'no'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/artifacts/{id}/clean:
+    get:
+      operationId: getCleanArtifact
+      tags: [Artifacts]
+      summary: Download the clean reconstructed document
+      description: Owner only. Streams locally or redirects (302) to an R2 presigned URL.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Clean file bytes.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '302':
+          description: Redirect to R2 presigned URL.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/artifacts/{id}/xray:
+    get:
+      operationId: getXrayArtifact
+      tags: [Artifacts]
+      summary: Download the Red-Box X-Ray comparison PNG
+      description: Owner only. Side-by-side Human View vs. Red-Box X-Ray; `page` defaults to 1.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+      responses:
+        '200':
+          description: X-Ray PNG bytes.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '302':
+          description: Redirect to R2 presigned URL.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/artifacts/{id}/markdown:
+    get:
+      operationId: getMarkdownArtifact
+      tags: [Artifacts]
+      summary: Download Safe Markdown (nonce-tagged, XML-escaped)
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Safe Markdown content wrapped in `<UNTRUSTED_DOCUMENT nonce="...">`.
+          content:
+            text/markdown:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/artifacts/{id}/report:
+    get:
+      operationId: getReportArtifact
+      tags: [Artifacts]
+      summary: Download the JSON audit report
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - demoJobToken: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Audit report JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/integrations:
+    get:
+      operationId: listIntegrations
+      tags: [Integrations]
+      summary: List the user's Composio alert integrations
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Integrations and their statuses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/integrations/{toolkit}/connect:
+    post:
+      operationId: connectIntegration
+      tags: [Integrations]
+      summary: Create a Composio Connect Link for a toolkit
+      description: Stores a pending state hash tied to the authenticated user and returns the Connect Link.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Toolkit'
+      responses:
+        '200':
+          description: Connect Link ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/integrations/callback:
+    get:
+      operationId: integrationCallback
+      tags: [Integrations]
+      summary: Complete a Composio Connect Link flow
+      description: |
+        Verifies the pending state against the authenticated user before saving
+        `connected_account_id`; never trusts callback query params alone. Redirects to
+        `${WEB_BASE_URL}/settings/alerts?integration=connected` or an error variant.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: connected_account_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirect back to the web alerts page.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/integrations/{toolkit}:
+    patch:
+      operationId: updateIntegration
+      tags: [Integrations]
+      summary: Update destination target or alert policy
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Toolkit'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateIntegrationRequest'
+      responses:
+        '200':
+          description: Updated integration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Integration'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: disconnectIntegration
+      tags: [Integrations]
+      summary: Disconnect an integration
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Toolkit'
+      responses:
+        '204':
+          description: Integration disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/webhooks/composio:
+    post:
+      operationId: composioWebhook
+      tags: [Webhooks]
+      summary: Composio webhook receiver (signature verified)
+      description: Handles `composio.connected_account.expired` and marks the matching integration `expired`.
+      security: []
+      parameters:
+        - name: webhook-signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ComposioWebhookEvent'
+      responses:
+        '200':
+          description: Event accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Missing or invalid webhook signature.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: ds_access
+    refreshCookieAuth:
+      type: apiKey
+      in: cookie
+      name: ds_refresh
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    demoJobToken:
+      type: apiKey
+      in: header
+      name: X-Job-Token
+    demoQueryToken:
+      type: apiKey
+      in: query
+      name: token
+
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    APIKeyId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Toolkit:
+      name: toolkit
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Toolkit'
+
+  responses:
+    BadRequest:
+      description: Invalid request (`invalid_json`, `invalid_name`, `invalid_*`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Authentication missing or invalid (`unauthorized`, `invalid_api_key`, `invalid_refresh_token`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found or not owned (`not_found`; non-owner never leaks existence).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Upload exceeds the body-size limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Rate limit exceeded (`rate_limited`).
+      headers:
+        X-RateLimit-Limit:
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          schema:
+            type: integer
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected server error (`internal_error`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          examples: [not_found]
+        message:
+          type: string
+        request_id:
+          type: string
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    Profile:
+      type: string
+      enum: [strict, balanced, audit]
+    JobStatus:
+      type: string
+      enum: [queued, processing, completed, failed]
+    Verdict:
+      type: string
+      enum: [ALLOW, SANITIZED, BLOCK]
+    Severity:
+      type: string
+      enum: [low, medium, high, critical]
+    Layer:
+      type: string
+      enum: [L1, L2, L3, L4, L5, L6]
+    ActionTaken:
+      type: string
+      enum: [none, logged, flagged, stripped, rasterized, quarantined, blocked]
+    StorageBackend:
+      type: string
+      enum: [r2, local]
+    Toolkit:
+      type: string
+      enum: [slackbot, slack, discord, jira, gmail]
+    AlertPolicy:
+      type: string
+      enum: [block_only, high_and_block]
+    IntegrationStatus:
+      type: string
+      enum: [pending, active, expired, disconnected]
+    DemoSampleId:
+      type: string
+      enum:
+        - clean-invoice
+        - hidden-prompt-pdf
+        - ocr-poisoned-scan
+        - unicode-tag-pdf
+        - png-metadata-note
+        - fake-system-banner
+
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+
+    ReadyChecks:
+      type: object
+      additionalProperties: false
+      required: [database, redis, storage]
+      properties:
+        database:
+          type: string
+          enum: [ok, unavailable]
+        redis:
+          type: string
+          enum: [ok, unavailable]
+        storage:
+          type: string
+          enum: [ok, unavailable]
+
+    ReadyResponse:
+      type: object
+      additionalProperties: false
+      required: [status, checks, storage_mode]
+      properties:
+        status:
+          type: string
+          const: ok
+        checks:
+          $ref: '#/components/schemas/ReadyChecks'
+        storage_mode:
+          $ref: '#/components/schemas/StorageBackend'
+
+    ReadyErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error, checks, storage_mode]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+        checks:
+          $ref: '#/components/schemas/ReadyChecks'
+        storage_mode:
+          $ref: '#/components/schemas/StorageBackend'
+
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, email, name, avatar_url, created_at, last_login_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        avatar_url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+
+    CreateAPIKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 90
+        rate_limit_rpm:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 30
+
+    APIKey:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - key_prefix
+        - scopes
+        - rate_limit_rpm
+        - last_used_at
+        - expires_at
+        - revoked_at
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        key_prefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        rate_limit_rpm:
+          type: integer
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    APIKeyCreated:
+      type: object
+      additionalProperties: false
+      required: [id, name, key, key_prefix, scopes, rate_limit_rpm, expires_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        key:
+          type: string
+          description: Plaintext key `ds_live_<prefix8>_<secret43>`, shown once.
+        key_prefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        rate_limit_rpm:
+          type: integer
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    APIKeyListResponse:
+      type: object
+      additionalProperties: false
+      required: [api_keys]
+      properties:
+        api_keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/APIKey'
+
+    DemoSanitizeRequest:
+      type: object
+      additionalProperties: false
+      required: [sample_id]
+      properties:
+        sample_id:
+          $ref: '#/components/schemas/DemoSampleId'
+        profile:
+          $ref: '#/components/schemas/Profile'
+
+    DemoMultipartRequest:
+      type: object
+      properties:
+        file:
+          type: string
+          format: binary
+          description: PDF/PNG/JPEG/WebP, max 5 MB / 3 pages; mutually exclusive with `sample_id`.
+        sample_id:
+          $ref: '#/components/schemas/DemoSampleId'
+        profile:
+          $ref: '#/components/schemas/Profile'
+
+    SanitizeRequest:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+        profile:
+          $ref: '#/components/schemas/Profile'
+        ttl_hours:
+          type: integer
+          minimum: 1
+          maximum: 168
+          default: 24
+        scan_urls:
+          type: array
+          items:
+            type: string
+            format: uri
+        delete_raw_immediately:
+          type: boolean
+          default: false
+
+    SanitizeAccepted:
+      type: object
+      additionalProperties: false
+      required: [job_id]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+
+    DemoSanitizeAccepted:
+      type: object
+      additionalProperties: false
+      required: [job_id, job_token]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        job_token:
+          type: string
+          description: Opaque token for this demo job; server stores only its SHA-256 hash.
+
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [id, job_id, page, finding_type, layer, severity, region_hint, excerpt, action_taken, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        page:
+          type: [integer, 'null']
+          minimum: 1
+        finding_type:
+          type: string
+        layer:
+          $ref: '#/components/schemas/Layer'
+        severity:
+          $ref: '#/components/schemas/Severity'
+        region_hint:
+          type: [string, 'null']
+          description: Redacted region/coordinate hint, e.g. `p1:120,340,480,28`.
+        excerpt:
+          type: [string, 'null']
+          description: Redacted excerpt; never raw PII or raw injection payloads.
+        action_taken:
+          $ref: '#/components/schemas/ActionTaken'
+        created_at:
+          type: string
+          format: date-time
+
+    ArtifactFile:
+      type: object
+      additionalProperties: false
+      required: [available]
+      properties:
+        available:
+          type: boolean
+        content_type:
+          type: [string, 'null']
+        size_bytes:
+          type: [integer, 'null']
+        download_url:
+          type: [string, 'null']
+
+    XRayPreview:
+      type: object
+      additionalProperties: false
+      required: [available]
+      properties:
+        available:
+          type: boolean
+        page_count:
+          type: [integer, 'null']
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        download_url:
+          type: [string, 'null']
+
+    Artifacts:
+      type: object
+      additionalProperties: false
+      required: [clean, markdown, report, xray]
+      properties:
+        clean:
+          $ref: '#/components/schemas/ArtifactFile'
+        markdown:
+          $ref: '#/components/schemas/ArtifactFile'
+        report:
+          $ref: '#/components/schemas/ArtifactFile'
+        xray:
+          $ref: '#/components/schemas/XRayPreview'
+
+    NebiusMetrics:
+      type: object
+      additionalProperties: false
+      required: [text_model, vision_model, calls, tokens_in, tokens_out, cost_usd]
+      properties:
+        text_model:
+          type: string
+        vision_model:
+          type: string
+        calls:
+          type: integer
+        tokens_in:
+          type: integer
+        tokens_out:
+          type: integer
+        cost_usd:
+          type: number
+
+    JobMetrics:
+      type: object
+      additionalProperties: false
+      required: [processing_ms, layers_ms, nebius, tavily_calls, cost_usd]
+      properties:
+        processing_ms:
+          type: integer
+        layers_ms:
+          type: object
+          additionalProperties:
+            type: integer
+        nebius:
+          anyOf:
+            - $ref: '#/components/schemas/NebiusMetrics'
+            - type: 'null'
+        tavily_calls:
+          type: integer
+        cost_usd:
+          type: number
+
+    JobSummary:
+      type: object
+      required:
+        - id
+        - filename
+        - mime_type
+        - file_size_bytes
+        - page_count
+        - profile
+        - status
+        - verdict
+        - risk_score
+        - layers_triggered
+        - storage_backend
+        - ttl_hours
+        - expires_at
+        - deleted_at
+        - created_at
+        - completed_at
+        - error_code
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        mime_type:
+          type: string
+        file_size_bytes:
+          type: integer
+        page_count:
+          type: [integer, 'null']
+        profile:
+          $ref: '#/components/schemas/Profile'
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        verdict:
+          anyOf:
+            - $ref: '#/components/schemas/Verdict'
+            - type: 'null'
+        risk_score:
+          type: [number, 'null']
+        layers_triggered:
+          type: array
+          items:
+            $ref: '#/components/schemas/Layer'
+        storage_backend:
+          $ref: '#/components/schemas/StorageBackend'
+        ttl_hours:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        error_code:
+          type: [string, 'null']
+
+    JobDetail:
+      unevaluatedProperties: false
+      allOf:
+        - $ref: '#/components/schemas/JobSummary'
+        - type: object
+          required: [findings, artifacts]
+          properties:
+            findings:
+              type: array
+              items:
+                $ref: '#/components/schemas/Finding'
+            metrics:
+              anyOf:
+                - $ref: '#/components/schemas/JobMetrics'
+                - type: 'null'
+            artifacts:
+              $ref: '#/components/schemas/Artifacts'
+
+    JobListResponse:
+      type: object
+      additionalProperties: false
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobSummary'
+
+    Report:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - generated_at
+        - filename
+        - mime_type
+        - page_count
+        - profile
+        - verdict
+        - risk_score
+        - layers_triggered
+        - findings
+        - metrics
+        - nonce
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        generated_at:
+          type: string
+          format: date-time
+        filename:
+          type: string
+        mime_type:
+          type: string
+        page_count:
+          type: [integer, 'null']
+        profile:
+          $ref: '#/components/schemas/Profile'
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+        risk_score:
+          type: number
+        layers_triggered:
+          type: array
+          items:
+            $ref: '#/components/schemas/Layer'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        metrics:
+          $ref: '#/components/schemas/JobMetrics'
+        nonce:
+          type: [string, 'null']
+          description: Nonce used in the Safe Markdown delimiter, or null when no Markdown artifact exists.
+
+    Integration:
+      type: object
+      additionalProperties: false
+      required: [id, toolkit, status, destination_target, alert_policy, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        toolkit:
+          $ref: '#/components/schemas/Toolkit'
+        status:
+          $ref: '#/components/schemas/IntegrationStatus'
+        destination_target:
+          type: [string, 'null']
+        alert_policy:
+          $ref: '#/components/schemas/AlertPolicy'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    IntegrationListResponse:
+      type: object
+      additionalProperties: false
+      required: [integrations]
+      properties:
+        integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Integration'
+
+    ConnectResponse:
+      type: object
+      additionalProperties: false
+      required: [redirect_url, toolkit, status]
+      properties:
+        redirect_url:
+          type: string
+          format: uri
+        toolkit:
+          $ref: '#/components/schemas/Toolkit'
+        status:
+          $ref: '#/components/schemas/IntegrationStatus'
+
+    UpdateIntegrationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        destination_target:
+          type: [string, 'null']
+        alert_policy:
+          $ref: '#/components/schemas/AlertPolicy'
+
+    ComposioWebhookEvent:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          enum: [composio.connected_account.expired]
+        data:
+          type: object
+          additionalProperties: false
+          required: [connected_account_id]
+          properties:
+            connected_account_id:
+              type: string
+
+    WebhookAccepted:
+      type: object
+      additionalProperties: false
+      required: [received]
+      properties:
+        received:
+          type: boolean
