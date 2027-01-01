@@ -74,8 +74,10 @@ type Job struct {
 }
 
 type ExpiredJob struct {
-	ID              string
-	RawObjectKey    string
-	CleanObjectKey  string
-	ReportObjectKey string
+	ID                string
+	RawObjectKey      string
+	CleanObjectKey    string
+	XRayObjectKey     string
+	MarkdownObjectKey string
+	ReportObjectKey   string
 }

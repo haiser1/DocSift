@@ -45,6 +45,8 @@ func (s *Store) ListExpiredJobs(ctx context.Context, limit int) ([]model.Expired
 		SELECT id::text,
 		       COALESCE(raw_object_key, ''),
 		       COALESCE(clean_object_key, ''),
+		       COALESCE(xray_object_key, ''),
+		       COALESCE(markdown_object_key, ''),
 		       COALESCE(report_object_key, '')
 		FROM jobs
 		WHERE expires_at <= NOW() AND deleted_at IS NULL
@@ -60,7 +62,7 @@ func (s *Store) ListExpiredJobs(ctx context.Context, limit int) ([]model.Expired
 	jobs := make([]model.ExpiredJob, 0)
 	for rows.Next() {
 		var j model.ExpiredJob
-		if err := rows.Scan(&j.ID, &j.RawObjectKey, &j.CleanObjectKey, &j.ReportObjectKey); err != nil {
+		if err := rows.Scan(&j.ID, &j.RawObjectKey, &j.CleanObjectKey, &j.XRayObjectKey, &j.MarkdownObjectKey, &j.ReportObjectKey); err != nil {
 			return nil, fmt.Errorf("scan expired job: %w", err)
 		}
 		jobs = append(jobs, j)
@@ -69,6 +71,17 @@ func (s *Store) ListExpiredJobs(ctx context.Context, limit int) ([]model.Expired
 		return nil, fmt.Errorf("iterate expired jobs: %w", err)
 	}
 	return jobs, nil
+}
+
+func (s *Store) DeleteJob(ctx context.Context, id string) error {
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM jobs
+		WHERE id = $1::uuid`,
+		id,
+	); err != nil {
+		return fmt.Errorf("delete job: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) MarkJobDeleted(ctx context.Context, id string) error {

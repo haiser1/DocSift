@@ -87,6 +87,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if err := handlers.SeedDemoSamples(ctx, objectStore); err != nil {
+		return fmt.Errorf("seed demo samples: %w", err)
+	}
+	logger.Info("demo.samples_seeded")
 
 	sweeper := storage.NewSweeper(objectStore, store, cfg.TTLSweepInterval, logger)
 	go sweeper.Run(ctx)
@@ -118,6 +122,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 

@@ -27,8 +27,10 @@ const testJobID = "11111111-1111-4111-8111-111111111111"
 var errTest = errors.New("test failure")
 
 type fakeJobStore struct {
-	jobs []model.JobCreate
-	err  error
+	jobs      []model.JobCreate
+	deleted   []string
+	err       error
+	deleteErr error
 }
 
 func (f *fakeJobStore) CreateJob(_ context.Context, in model.JobCreate) (model.Job, error) {
@@ -37,6 +39,11 @@ func (f *fakeJobStore) CreateJob(_ context.Context, in model.JobCreate) (model.J
 		return model.Job{}, f.err
 	}
 	return model.Job{ID: testJobID, CreatedAt: fixedNow}, nil
+}
+
+func (f *fakeJobStore) DeleteJob(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	return f.deleteErr
 }
 
 type putCall struct {
@@ -127,13 +134,29 @@ func withTestUser(r *http.Request) *http.Request {
 }
 
 func testPDF(pages int) []byte {
-	var b strings.Builder
-	b.WriteString("%PDF-1.7\n")
-	for i := 0; i < pages; i++ {
-		b.WriteString("1 0 obj << /Type /Page >> endobj\n")
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n")
+	offsets := []int{0}
+	writeObj := func(body string) {
+		offsets = append(offsets, b.Len())
+		b.WriteString(body)
 	}
-	b.WriteString("%%EOF\n")
-	return []byte(b.String())
+	writeObj("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	kids := make([]string, pages)
+	for i := range kids {
+		kids[i] = fmt.Sprintf("%d 0 R", 3+i)
+	}
+	writeObj(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", strings.Join(kids, " "), pages))
+	for i := 0; i < pages; i++ {
+		writeObj(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n", 3+i))
+	}
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offsets))
+	for _, off := range offsets[1:] {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets), xref)
+	return b.Bytes()
 }
 
 var testPNG = append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, []byte("png-body")...)
@@ -470,7 +493,7 @@ func TestSanitizeCleanupOnFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("queue failure removes uploaded object", func(t *testing.T) {
+	t.Run("queue failure removes uploaded object and job row", func(t *testing.T) {
 		handler, store, objectStore, jobQueue := newSanitizeHandler()
 		jobQueue.err = errors.New("redis down")
 		req := multipartRequest(t, http.MethodPost, "/v1/sanitize", nil, "doc.pdf", testPDF(1))
@@ -478,8 +501,11 @@ func TestSanitizeCleanupOnFailure(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Error.Code != "internal_error" {
 			t.Errorf("status=%d body=%s", rec.Code, rec.Body.String())
 		}
-		if len(store.jobs) != 1 || len(objectStore.deletes) != 1 || objectStore.deletes[0] != objectStore.puts[0].key {
-			t.Errorf("jobs=%d puts=%d deletes=%v", len(store.jobs), len(objectStore.puts), objectStore.deletes)
+		if len(store.jobs) != 1 || len(store.deleted) != 1 || store.deleted[0] != testJobID {
+			t.Errorf("created=%d deleted=%v", len(store.jobs), store.deleted)
+		}
+		if len(objectStore.deletes) != 1 || objectStore.deletes[0] != objectStore.puts[0].key {
+			t.Errorf("puts=%d deletes=%v", len(objectStore.puts), objectStore.deletes)
 		}
 	})
 }
@@ -502,13 +528,14 @@ func TestSanitizeAPIKeyPrincipal(t *testing.T) {
 		APIKeyID:     "key-1",
 		KeyPrefix:    prefix,
 		RateLimitRPM: 30,
+		Scopes:       []string{middleware.ScopeSanitizeWrite},
 		User:         model.User{ID: "user-1", Email: "dev@example.com"},
 	}}, nil, discardLogger())
 
 	req := multipartRequest(t, http.MethodPost, "/v1/sanitize", nil, "doc.pdf", testPDF(1))
 	req.Header.Set("X-API-Key", fullKey)
 	rec := httptest.NewRecorder()
-	auth(http.HandlerFunc(handler.Upload)).ServeHTTP(rec, req)
+	auth(middleware.RequireScope(middleware.ScopeSanitizeWrite)(http.HandlerFunc(handler.Upload))).ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202; body=%s", rec.Code, rec.Body.String())
 	}

@@ -74,7 +74,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context) int {
 }
 
 func (s *Sweeper) purgeJob(ctx context.Context, job model.ExpiredJob) error {
-	for _, key := range []string{job.RawObjectKey, job.CleanObjectKey, job.ReportObjectKey} {
+	for _, key := range []string{job.RawObjectKey, job.CleanObjectKey, job.XRayObjectKey, job.MarkdownObjectKey, job.ReportObjectKey} {
 		if key == "" {
 			continue
 		}

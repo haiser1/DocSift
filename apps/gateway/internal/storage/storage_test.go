@@ -223,7 +223,7 @@ func TestSweeperPurgesObjectsAndMarksJobsDeleted(t *testing.T) {
 	repository := &fakeExpiredRepo{
 		marked: map[string]bool{},
 		jobs: []model.ExpiredJob{
-			{ID: "job-1", RawObjectKey: "uploads/1", CleanObjectKey: "artifacts/1", ReportObjectKey: "reports/1"},
+			{ID: "job-1", RawObjectKey: "uploads/1", CleanObjectKey: "artifacts/1", XRayObjectKey: "xray/1", MarkdownObjectKey: "markdown/1", ReportObjectKey: "reports/1"},
 			{ID: "job-2", RawObjectKey: "uploads/missing"},
 			{ID: "job-3", RawObjectKey: "uploads/3", CleanObjectKey: "artifacts/bad-clean"},
 			{ID: "job-4"},
@@ -242,7 +242,7 @@ func TestSweeperPurgesObjectsAndMarksJobsDeleted(t *testing.T) {
 	if repository.marked["job-3"] {
 		t.Error("job-3 was marked deleted despite a failed object delete")
 	}
-	for _, key := range []string{"uploads/1", "artifacts/1", "reports/1", "uploads/3"} {
+	for _, key := range []string{"uploads/1", "artifacts/1", "xray/1", "markdown/1", "reports/1", "uploads/3"} {
 		if !store.deleted[key] {
 			t.Errorf("object %q was not deleted", key)
 		}
