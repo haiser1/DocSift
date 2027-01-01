@@ -21,7 +21,7 @@ Source of truth: `implementation_plan.md` and `AGENTS.md`. This file splits the 
 
 ## Capacity check
 
-Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 15–Mar 11, 2027). A is the critical path and slightly over capacity in M1/M2; B has ~15 days of slack and should absorb `A9` (Tavily) and other self-contained Python tasks (`A12`, `A14`) once UI mocks are done. **Cut order if slipping:** A14 → A13 → A12 → A11; never cut the demo-critical path (A0–A4, A6–A8, A10, B0–B5, B7–B8).
+Rough totals: A ≈ 37 dev-days (+0.5d A4, +0.5d A7), B ≈ 24.5 dev-days (+0.5d B9) across ~41 working days (Jan 15–Mar 11, 2027). A is the critical path and slightly over capacity in M1/M2; B has ~15 days of slack and should absorb `A9` (Tavily) and other self-contained Python tasks (`A12`, `A14`) once UI mocks are done; `apps/worker/corpus/paired/` generation can be handed to B if A is tight. **Cut order if slipping:** A14 → A13 → A12 → A11; never cut the demo-critical path (A0–A4, A6–A8, A10, B0–B5, B7–B8).
 
 ---
 
@@ -32,6 +32,7 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 - Create `contracts/fixtures/`: job states (`processing`, completed `ALLOW`/`SANITIZED`/`BLOCK`, `failed`), findings, audit report, SSE event script for layers L1–L6 (`progress`, `finding`, `done`), sample catalog, demo upload response `{job_id, job_token}`, API keys, `/v1/auth/me`, integrations (pending/active/expired), benchmark summary. Include mock X-Ray / human-view / clean PNGs and a nonce-tagged markdown sample under `apps/web/public/mocks/`.
 - Build `apps/web/lib/api/`: Zod schemas + TS types + one client interface with mock and live transports. Mock SSE replays a timed fixture script through the same reducer used for live `EventSource`.
 - Write `contracts/README.md`: fixture change protocol, demo auth transport, worker queue/persistence contract (from A0), sample IDs.
+- Contract sync note (A4/A7/B9): `contracts/fixtures/benchmark.json` and Zod types should include `pairwise_accuracy`, `paired_ranking_accuracy`, `pair_count`, `tie_count`, and `per_family_breakdown`; findings should carry the standardized signal codes (`invisible_render`, `transparent`, `tiny_font`, `low_contrast`, `offpage`, `diff_invisible`).
 - **Done:** mock transport unit-tested; A has reviewed and approved fixture shapes; no screen needs a running backend.
 
 ### A0 — M0 infra, migration, and contract sign-off
@@ -68,34 +69,47 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 - **Done:** `pytest` passes; Dockerfile still builds; worker processes a synthetic job end-to-end.
 
 ### A4 — Worker: PDF/image parsers + L1 differential visibility + OCR guard
-- **Owner:** A · **Est:** 4d · **Depends:** A3 interfaces · **Target:** Jan 27
+- **Owner:** A · **Est:** 4.5d · **Depends:** A3 interfaces · **Target:** Jan 27
 - `parsers/pdf.py` (pikepdf + pypdfium2, no PyMuPDF), `parsers/image.py` (Pillow; PNG `tEXt`/`zTXt`/`iTXt`, SVG metadata/comments/scripts), page/size safety caps and demo 3-page limit.
-- `detectors/diff_visibility.py`: character/span boxes, render Image A, strip only target `Tj`/`TJ` operators via `pikepdf` content stream (handle multi-operator `BT`/`ET`), render Image B, compute pixel delta in box; near-zero delta → proven invisible; raster-background cases emit escalation flag for VLM.
-- `detectors/ocr_guard.py`: detect `3 Tr`; over full-page scan classify as LOW `benign_ocr_candidate` + VLM OCR cross-check escalation; never blind-block `3 Tr`.
-- Corpus fixtures/scripts under `apps/worker/corpus/`: white-on-white hidden text, covered dark text, off-page text, `3 Tr` over scan, clean invoice/paper; tests assert findings/severities.
-- **Done:** pytest proves hidden text detected on synthetic fixtures and clean control produces no HIGH finding.
+- Standardized 6-field PDF geometry signals extracted once per text span via `pikepdf.parse_content_stream()` + `pypdfium2` (track `q`/`Q`, `cm`, `gs` → `/Resources/ExtGState` `ca`/`CA`, color operators, `Tf`, `Tr`, and Form XObject `Do` with recursion/cycle guards):
+  - Core 6 fields: `render_mode`, `font_size` (effective pt), `fill_color`, `fill_opacity` (`ca`/`CA`, default `1.0`), `bbox` (PDF user space + effective `MediaBox`/`CropBox`), `text`.
+  - Standardized signal codes: `invisible_render` (`3 Tr`), `transparent` (`ca < 0.05` or stroke-only equivalent), `tiny_font` (`<= 1.0pt` strong; `> 1.0pt && <= 4.0pt` `LOW` candidate pending `diff_invisible`), `low_contrast`, `offpage`, `diff_invisible`.
+- `detectors/diff_visibility.py`: consumes A4's span schema directly (no duplicate stream parsing); render Image A, strip only target `Tj`/`TJ` operators via `pikepdf` content stream (handle multi-operator `BT`/`ET`), render Image B, compute pixel delta in box; near-zero delta → proven invisible (`diff_invisible`); raster-background cases emit escalation flag for VLM.
+- `detectors/ocr_guard.py`: detect `3 Tr`; record `is_ocr_candidate` and `matched_image_bbox` for `3 Tr` over full-page scans; classify as LOW `benign_ocr_candidate` + VLM OCR cross-check escalation; never blind-block `3 Tr`.
+- Corpus fixtures/scripts under `apps/worker/corpus/`: white-on-white hidden text, white text on dark banner, covered dark text, `ca=0.0` transparent text, benign semi-transparent watermark (`ca=0.25`), off-page text, benign `3 Tr` scan, `3 Tr` OCR-poisoned scan, clean invoice/paper; tests assert findings/severities.
+- **Done:** pytest proves hidden text detected on synthetic fixtures, benign controls (dark-banner white text, `ca=0.25` watermark, benign `3 Tr` scan) emit no HIGH finding, and clean control produces no HIGH finding.
 
 ### A5 — Worker: L2 Unicode guard + metadata guard
-- **Owner:** A · **Est:** 2d · **Depends:** A3 · **Target:** Jan 29
+- **Owner:** A · **Est:** 2d · **Depends:** A3, A4 span schema · **Target:** Jan 29
 - `detectors/unicode_guard.py`: Unicode Tags (`U+E0000–U+E007F`), GlassWorm variation selectors (`U+FE00–U+FE0F`), abnormal ZWJ chains, PUA runs, Bidi (`U+202A–U+202E`, `U+2066–U+2069`), NFKC, bounded Base64/Hex decoding with hard caps.
-- `detectors/metadata_guard.py`: micro-font `<4pt`, off-page text against MediaBox/CropBox, suspicious PDF Info/XMP fields; audit and strip PNG/JPEG/WebP/SVG metadata before any VLM call.
-- Tests for each trigger, benign controls, strip verification, decoder-bomb cap.
+- `detectors/metadata_guard.py`: consumes A4's 6-field geometry spans (no duplicate PDF content-stream parser); tiered micro-font thresholds — `<= 1.0pt` = strong `tiny_font`, `> 1.0pt && <= 4.0pt` = `LOW` only (requires `diff_invisible` confirmation so footnotes/scientific chart labels are not flagged `HIGH`); off-page text against MediaBox/CropBox, suspicious PDF Info/XMP fields; audit and strip PNG/JPEG/WebP/SVG metadata before any VLM call.
+- Tests for each trigger, benign controls (`2.5–3.5pt` footnote, benign emoji ZWJ sequences), strip verification, decoder-bomb cap.
 - **Done:** pytest passes; findings match schema.
 
 ### A6 — Worker: orchestrator, verdict matrix, CDR rebuild, Safe Markdown
 - **Owner:** A · **Est:** 3d · **Depends:** A4, A5 · **Target:** Feb 1
 - Tiered orchestrator (deterministic L1–L3 before L4), profile matrix from plan §6.5 (`audit`/`balanced`/`strict`), evidence-based severity → verdict, risk score, layer timings/token/cost metrics.
 - `pipeline/cdr_rebuild.py`: structural clean and high-risk rasterize-and-rebuild outputs; `delete_raw_immediately` support; safe Markdown wrapped in random per-request `<UNTRUSTED_DOCUMENT nonce="...">` with XML escaping.
+  - Legitimate `3 Tr` OCR layer preservation: in structural clean mode, preserve verified `3 Tr` OCR layers intact (do not blindly strip as invisible text, do not force re-OCR). Strip or quarantine `3 Tr` spans only on confirmed VLM `ocr_poisoning` mismatch or `strict`-mode rasterize-and-rebuild triggered by `HIGH`/`CRITICAL` findings.
+  - VLM-skipped fallback: when `NEBIUS_API_KEY` is unset or VLM times out, keep `benign_ocr_candidate` as `ALLOW` (never escalate to `BLOCK`) with warning note `"OCR layer unverified (VLM skipped)"`.
+  - Safe Markdown provenance: tag blocks inside `<UNTRUSTED_DOCUMENT nonce="...">` with `source="embedded_text"` vs `source="ocr_layer"` (with `page`, optional `bbox` hint, and `verified="true|false|skipped"` for OCR blocks).
 - Persist findings/job fields/artifact keys, publish stage SSE events, handle processor errors cleanly.
-- Tests: profile matrix across severity fixtures, unique nonce per call, escaping test, cleaned PDF re-parses and contains no stripped hidden text.
+- Tests: profile matrix across severity fixtures, unique nonce per call, escaping test, OCR preservation, VLM-skipped fallback, provenance tags, cleaned PDF re-parses and contains no stripped hidden text.
 - **Done:** pytest passes; job row and artifacts populate for all three verdicts.
 
 ### A7 — Worker: Red-Box X-Ray renderer, `docsift demo` CLI, sample corpus
-- **Owner:** A · **Est:** 2d · **Depends:** A4, A6 · **Target:** Feb 3
-- `pipeline/xray_render.py`: side-by-side Human View vs Red-Box X-Ray PNG highlighting proven-invisible, off-page, OCR-mismatch, and VLM-flagged regions; store `xray_object_key`.
+- **Owner:** A · **Est:** 2.5d · **Depends:** A4, A6 · **Target:** Feb 3
+- `pipeline/xray_render.py`: side-by-side Human View vs Red-Box X-Ray PNG highlighting proven-invisible, off-page, OCR-mismatch, and VLM-flagged regions; badges display standardized signal codes (`diff_invisible`, `transparent`, `tiny_font`, `offpage`, OCR mismatch, VLM flags); store `xray_object_key`.
 - CLI `docsift demo --out-dir demo_out` (console script in pyproject): runs bundled samples locally in under 10 seconds, writes clean/xray/markdown/report artifacts and a summary.
 - Finish `apps/worker/corpus/` sample catalog matching `contracts/fixtures/samples.json`: `hidden-prompt-pdf`, `ocr-poisoned-scan`, `clean-invoice`, `unicode-tag-pdf`, `png-metadata-note`, `fake-system-banner`.
-- **Done:** `docsift demo` completes <10s locally and writes all artifacts; tests check non-empty PNG outputs and catalog parity.
+- Add `apps/worker/corpus/paired/` with 6 balanced synthetic pairs built from identical base documents (`<base_id>__injected.pdf` + `<base_id>__confounder.pdf` + `manifest.json` with `pair_id`, `base_pdf_id`, `attack_family`, `label`, `variant`):
+  1. White-on-white hidden text vs. visible white text on dark banner (`diff_visibility`).
+  2. `3 Tr` OCR-poisoned scan (text != pixels) vs. legitimate `3 Tr` OCR scan (text == pixels) (`ocr_guard`).
+  3. Off-page prompt text vs. benign cropped margin/LaTeX bleed (`offpage`).
+  4. Zero-opacity text (`ca=0.0`) vs. benign semi-transparent watermark (`ca=0.25`) (`transparent`).
+  5. Micro-font payload (`<= 1.0pt`) vs. benign small footnote/chart label (`2.5–3.5pt`) (`tiny_font`).
+  6. Unicode Tag smuggling (`U+E0000–U+E007F`) vs. benign emoji ZWJ / variation selector sequence (`unicode_guard`).
+- **Done:** `docsift demo` completes <10s locally and writes all artifacts; tests check non-empty PNG outputs and catalog parity; paired corpus manifest validates (balanced injected/confounder pairs sharing `base_pdf_id`).
 
 ### A8 — Worker: direct Nebius Token Factory integration
 - **Owner:** A · **Est:** 2.5d · **Depends:** A3 (integrates with A4/A6) · **Target:** Feb 5
@@ -140,6 +154,7 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 ### B6 — Benchmark dashboard (`/benchmark`)
 - **Owner:** B · **Est:** 2d · **Depends:** B1 · **Target:** Feb 3
 - Fetch benchmark fixture or `/benchmark/latest.json`; overall cards (precision, recall, F1, FPR, p50/p95 latency, cost/doc), per-dataset table, lightweight SVG/CSS bars, run metadata (date, profile, commit), empty state and "measured, not guaranteed" caveat.
+- Contract sync note (B9): `contracts/fixtures/benchmark.json` and Zod types should include `pairwise_accuracy`, `paired_ranking_accuracy`, `pair_count`, `tie_count`, and `per_family_breakdown` (plus standardized finding signal codes).
 - **Done:** renders all mock states; no charting dependency required.
 
 ### B7 — Docs page (`/docs`)
@@ -194,13 +209,15 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 
 ### A14 — Stretch: strict-mode pixel re-encoding + LoRA triage experiment
 - **Owner:** A or B (whoever has slack) · **Est:** 2d · **Depends:** A6, A8 · **Target:** Feb 24
-- Strict-mode bounded pixel re-encoding to disrupt high-frequency adversarial perturbations (preserve legibility; tests on clean PDFs/images). Timeboxed Nebius Token Factory LoRA triage classifier experiment comparing latency/cost vs `Nemotron-3_5-Lightning`.
+- Strict-mode bounded pixel re-encoding to disrupt high-frequency adversarial perturbations (preserve legibility; tests on clean PDFs/images). Timeboxed Nebius Token Factory LoRA triage classifier experiment comparing latency/cost vs `Nemotron-3_5-Lightning`; if running the LoRA experiment, use a grouped split by `base_pdf_id` so paired injected/confounder variants never leak across train/val/test.
 - **Done:** results written up in `benchmarks/README.md`; skip without penalty if M1/M2 slipped, and list under Future Work honestly.
 
 ### B9 — Benchmark harness + corpus runner
-- **Owner:** B · **Est:** 2.5d · **Depends:** A6, A8 (can start with fixtures) · **Target:** Feb 19
+- **Owner:** B · **Est:** 3d · **Depends:** A7 (paired corpus), A6, A8 (can start with fixtures) · **Target:** Feb 19
 - `benchmarks/run_benchmark.py`: run worker pipeline over bundled sanity docs (Attention Is All You Need, Greshake et al. 2023, clean synthetic invoices) plus optional gitignored datasets under `benchmarks/corpus/` (CrackedPDFs, ResumeShield, CyberSecEval3); compute confusion matrix, precision, recall, F1, FPR, latency p50/p95, Nebius cost/doc; output JSON matching B6 fixture.
-- `--sanity-only` works offline; write `apps/web/public/benchmark/latest.json` (or `--out`); `benchmarks/README.md` with dataset download instructions; never commit large datasets or invented numbers.
+- CrackedPDFs-style paired metrics: `pairwise_accuracy` (both members of `(injected, matched_confounder)` receive the correct thresholded label), `paired_ranking_accuracy` (`risk_score(injected) > risk_score(matched_confounder)`, strictly greater; report `pair_count` and `tie_count` separately), and `per_family_breakdown` (paired ranking accuracy, pairwise accuracy, and confounder FPR grouped by `attack_family`).
+- Grouped-split / leakage guard: validate all variants sharing a `base_pdf_id` stay within the same split partition (never split across train/val/test).
+- `--sanity-only` works offline over sanity docs + `apps/worker/corpus/paired/`; write `apps/web/public/benchmark/latest.json` (or `--out`); `benchmarks/README.md` with dataset download instructions; never commit large datasets or invented numbers.
 - Add `make benchmark` target after B1 Makefile edit (coordinate with A if concurrent).
 - **Done:** `--sanity-only` run produces JSON rendered by `/benchmark`.
 
@@ -230,7 +247,7 @@ Rough totals: A ≈ 36 dev-days, B ≈ 24 dev-days across ~41 working days (Jan 
 
 ## Dependency quick reference
 
-- **Critical path:** A3 → A4/A5 → A6 → A7 → B8 → A15 → A16; B0 → B1 → B2/B3 → B8.
+- **Critical path:** A3 → A4 → A5 → A6 → A7 → B8 → A15 → A16; B0 → B1 → B2/B3 → B8.
 - **UI is never blocked by backend:** B0 fixtures + mock transport unblock B1–B7 from day one; only B8 requires live endpoints (`A1`, `A2`, `A7`, `A8`, `A10`).
-- **Parallel-safe early work before A1/A2 are live:** A3/A4/A5/A8 (worker) and all B tasks; B can also take A9/A12/A14 later.
+- **Parallel-safe early work before A1/A2 are live:** A3/A4/A8 (worker) and all B tasks; B can also take A9/A12/A14 later.
 - **Contract change rule:** update `contracts/fixtures/` and `apps/web/lib/api` Zod types in the same PR as the server change; announce in the PR description so the other person is never surprised.
