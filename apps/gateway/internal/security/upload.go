@@ -2,16 +2,22 @@ package security
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
+	pdfmodel "github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
 var (
 	ErrUnsupportedFileType = errors.New("unsupported file type")
-	ErrInvalidPDF          = errors.New("invalid PDF header")
+	ErrInvalidPDF          = errors.New("invalid PDF")
 	ErrPDFTooManyPages     = errors.New("PDF page limit exceeded")
 	ErrPDFBomb             = errors.New("PDF bomb detected")
 )
@@ -19,11 +25,11 @@ var (
 const (
 	maxPDFDeclaredPages = 10000
 	maxFilenameRunes    = 255
+	pdfParseTimeout     = 5 * time.Second
 )
 
 var (
 	pdfHeaderPattern = regexp.MustCompile(`^%PDF-[0-9]+\.[0-9]+`)
-	pdfPagePattern   = regexp.MustCompile(`/Type\s*/Page\b`)
 	pdfCountPattern  = regexp.MustCompile(`/Count\s+([0-9]+)`)
 )
 
@@ -53,7 +59,6 @@ func InspectUpload(data []byte, maxPDFPages int) (UploadInfo, error) {
 		if !pdfHeaderPattern.Match(head) {
 			return UploadInfo{}, ErrInvalidPDF
 		}
-		pageCount := len(pdfPagePattern.FindAll(data, -1))
 		maxDeclared := 0
 		for _, match := range pdfCountPattern.FindAllSubmatch(data, -1) {
 			n, err := strconv.Atoi(string(match[1]))
@@ -67,14 +72,18 @@ func InspectUpload(data []byte, maxPDFPages int) (UploadInfo, error) {
 		if maxDeclared > maxPDFDeclaredPages {
 			return UploadInfo{}, ErrPDFBomb
 		}
-		if maxPDFPages > 0 && (pageCount > maxPDFPages || maxDeclared > maxPDFPages) {
+		conf := pdfmodel.NewStatelessConfiguration()
+		conf.Limits.MaxInputBytes = int64(len(data))
+		ctx, cancel := context.WithTimeout(context.Background(), pdfParseTimeout)
+		defer cancel()
+		pageCount, err := pdfapi.PageCount(ctx, bytes.NewReader(data), conf)
+		if err != nil {
+			return UploadInfo{}, fmt.Errorf("%w: %v", ErrInvalidPDF, err)
+		}
+		if maxPDFPages > 0 && pageCount > maxPDFPages {
 			return UploadInfo{}, ErrPDFTooManyPages
 		}
-		info := UploadInfo{MimeType: "application/pdf", Extension: "pdf"}
-		if pageCount > 0 {
-			count := pageCount
-			info.PageCount = &count
-		}
+		info := UploadInfo{MimeType: "application/pdf", Extension: "pdf", PageCount: &pageCount}
 		return info, nil
 	}
 	if bytes.HasPrefix(data, pngSignature) {

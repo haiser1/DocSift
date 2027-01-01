@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "insufficient_scope",
+    "message": "API key lacks required scope",
+    "request_id": "localhost/6a5b4c3d2e1f"
+  }
+}

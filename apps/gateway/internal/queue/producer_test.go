@@ -63,6 +63,37 @@ func TestProducerEnqueuesMetadataOnlyJSON(t *testing.T) {
 	}
 }
 
+func TestProducerTrimsStreamToMaxLen(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	producer := NewProducer(client)
+	producer.maxLen = 2
+	for _, id := range []string{"job-1", "job-2", "job-3", "job-4"} {
+		if err := producer.Enqueue(context.Background(), Job{JobID: id}); err != nil {
+			t.Fatalf("Enqueue(%s) error = %v", id, err)
+		}
+	}
+	entries, err := client.XRange(context.Background(), StreamName, "-", "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("stream entries = %d, want 2", len(entries))
+	}
+	for i, want := range []string{"job-3", "job-4"} {
+		var decoded Job
+		payload, _ := entries[i].Values["payload"].(string)
+		if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.JobID != want {
+			t.Errorf("entry %d job_id = %q, want %q", i, decoded.JobID, want)
+		}
+	}
+}
+
 func TestProducerErrors(t *testing.T) {
 	if err := NewProducer(nil).Enqueue(context.Background(), Job{}); err == nil {
 		t.Error("nil producer: expected error")

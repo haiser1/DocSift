@@ -9,14 +9,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/docsift/gateway/internal/config"
 	"github.com/docsift/gateway/internal/http/handlers"
 	"github.com/docsift/gateway/internal/http/httpx"
+	"github.com/docsift/gateway/internal/http/middleware"
 	"github.com/docsift/gateway/internal/model"
+	"github.com/docsift/gateway/internal/ratelimit"
 	"github.com/docsift/gateway/internal/security"
+	"github.com/redis/go-redis/v9"
 )
 
-type stubStore struct{}
+type stubStore struct {
+	scopes []string
+}
 
 func (stubStore) UpsertUser(context.Context, model.GoogleIdentity) (model.User, error) {
 	return model.User{ID: "user-1"}, nil
@@ -35,11 +41,12 @@ func (stubStore) CreateAPIKey(context.Context, model.APIKeyCreate) (model.APIKey
 func (stubStore) ListAPIKeys(context.Context, string) ([]model.APIKey, error) { return nil, nil }
 func (stubStore) RevokeAPIKey(context.Context, string, string) error          { return nil }
 func (stubStore) Ping(context.Context) error                                  { return nil }
-func (stubStore) AuthenticateAPIKey(context.Context, string) (model.APIKeyPrincipal, error) {
+func (s stubStore) AuthenticateAPIKey(context.Context, string) (model.APIKeyPrincipal, error) {
 	return model.APIKeyPrincipal{
 		APIKeyID:     "key-1",
 		KeyPrefix:    "abcd1234",
 		RateLimitRPM: 60,
+		Scopes:       s.scopes,
 		User:         model.User{ID: "user-1", Email: "alice@example.com"},
 	}, nil
 }
@@ -68,15 +75,24 @@ func (stubPinger) Ping(context.Context) error { return nil }
 
 func newTestRouter(t *testing.T, provider handlers.OAuthProvider) (http.Handler, *security.TokenManager) {
 	t.Helper()
+	return newTestRouterWithScopes(t, provider, []string{middleware.ScopeSanitizeWrite})
+}
+
+func newTestRouterWithScopes(t *testing.T, provider handlers.OAuthProvider, scopes []string) (http.Handler, *security.TokenManager) {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
 	secret := []byte(strings.Repeat("r", 32))
 	cfg := &config.Config{
 		WebBaseURL:       "http://localhost:3000",
 		AuthRateLimitRPM: 30,
+		DemoRateLimitRPM: 1,
 		CookieSecure:     false,
 		JWTSecret:        secret,
 	}
 	tokens := security.NewTokenManager(secret, 15*time.Minute)
-	store := stubStore{}
+	store := stubStore{scopes: scopes}
 	authHandler := &handlers.Auth{
 		Store:       store,
 		Tokens:      tokens,
@@ -87,6 +103,7 @@ func newTestRouter(t *testing.T, provider handlers.OAuthProvider) (http.Handler,
 	}
 	return NewRouter(RouterDeps{
 		Config:       cfg,
+		Limiter:      ratelimit.New(client),
 		Tokens:       tokens,
 		APIKeyAuth:   store,
 		Auth:         authHandler,
@@ -197,6 +214,41 @@ func TestRouterSanitizeRoutes(t *testing.T) {
 	router.ServeHTTP(rec, demoReq)
 	if rec.Code != http.StatusBadRequest || decodeRouterError(t, rec).Error.Code != "invalid_content_type" {
 		t.Errorf("demo route status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouterIgnoresForwardedFor(t *testing.T) {
+	router, _ := newTestRouter(t, stubProvider{configured: true})
+	do := func(xff string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/demo/sanitize", strings.NewReader("x"))
+		req.RemoteAddr = "203.0.113.9:1234"
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("X-Forwarded-For", xff)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := do("198.51.100.1"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("first status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do("198.51.100.2"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("spoofed X-Forwarded-For status = %d, want 429", rec.Code)
+	}
+}
+
+func TestRouterAPIKeyScopeRequired(t *testing.T) {
+	router, _ := newTestRouterWithScopes(t, stubProvider{configured: true}, nil)
+	full, _, _, err := security.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", strings.NewReader("x"))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-API-Key", full)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || decodeRouterError(t, rec).Error.Code != "insufficient_scope" {
+		t.Errorf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

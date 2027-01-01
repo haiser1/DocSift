@@ -209,7 +209,9 @@ func (a *Auth) Refresh(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(security.RefreshCookieName); err == nil && cookie.Value != "" {
 		if err := a.Store.RevokeRefreshToken(r.Context(), security.HashToken(cookie.Value)); err != nil {
-			a.Logger.Warn("auth.logout_revoke_failed", "error", err)
+			a.Logger.Error("auth.logout_revoke_failed", "error", err)
+			httpx.WriteError(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
 		}
 	}
 	a.clearAuthCookies(w)

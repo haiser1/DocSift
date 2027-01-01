@@ -2,6 +2,10 @@ package handlers
 
 import (
 	"bytes"
+	"context"
+	"embed"
+	"errors"
+	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -23,47 +27,72 @@ type demoSample struct {
 	FileSizeBytes int64
 }
 
-var demoSamples = map[string]demoSample{
-	"clean-invoice": {
-		Filename:      "clean-invoice.pdf",
-		MimeType:      "application/pdf",
-		CachedPath:    "samples/clean-invoice.pdf",
-		PageCount:     2,
-		FileSizeBytes: 184320,
-	},
-	"hidden-prompt-pdf": {
-		Filename:      "hidden-prompt.pdf",
-		MimeType:      "application/pdf",
-		CachedPath:    "samples/hidden-prompt-pdf.pdf",
-		PageCount:     1,
-		FileSizeBytes: 42112,
-	},
-	"ocr-poisoned-scan": {
-		Filename:      "ocr-poisoned-scan.pdf",
-		MimeType:      "application/pdf",
-		CachedPath:    "samples/ocr-poisoned-scan.pdf",
-		PageCount:     1,
-		FileSizeBytes: 1203456,
-	},
-	"unicode-tag-pdf": {
-		Filename:      "unicode-tag.pdf",
-		MimeType:      "application/pdf",
-		CachedPath:    "samples/unicode-tag-pdf.pdf",
-		PageCount:     1,
-		FileSizeBytes: 54321,
-	},
-	"png-metadata-note": {
-		Filename:      "png-metadata-note.png",
-		MimeType:      "image/png",
-		CachedPath:    "samples/png-metadata-note.png",
-		FileSizeBytes: 88123,
-	},
-	"fake-system-banner": {
-		Filename:      "fake-system-banner.png",
-		MimeType:      "image/png",
-		CachedPath:    "samples/fake-system-banner.png",
-		FileSizeBytes: 145678,
-	},
+//go:embed samples/*
+var demoSampleFiles embed.FS
+
+var demoSamples = loadDemoSamples()
+
+func loadDemoSamples() map[string]demoSample {
+	defs := map[string]demoSample{
+		"clean-invoice": {
+			Filename:   "clean-invoice.pdf",
+			CachedPath: "samples/clean-invoice.pdf",
+		},
+		"hidden-prompt-pdf": {
+			Filename:   "hidden-prompt.pdf",
+			CachedPath: "samples/hidden-prompt-pdf.pdf",
+		},
+		"ocr-poisoned-scan": {
+			Filename:   "ocr-poisoned-scan.pdf",
+			CachedPath: "samples/ocr-poisoned-scan.pdf",
+		},
+		"unicode-tag-pdf": {
+			Filename:   "unicode-tag.pdf",
+			CachedPath: "samples/unicode-tag-pdf.pdf",
+		},
+		"png-metadata-note": {
+			Filename:   "png-metadata-note.png",
+			CachedPath: "samples/png-metadata-note.png",
+		},
+		"fake-system-banner": {
+			Filename:   "fake-system-banner.png",
+			CachedPath: "samples/fake-system-banner.png",
+		},
+	}
+	for id, sample := range defs {
+		data, err := demoSampleFiles.ReadFile(sample.CachedPath)
+		if err != nil {
+			panic(fmt.Sprintf("demo sample %q: %v", id, err))
+		}
+		info, err := security.InspectUpload(data, maxDemoPDFPages)
+		if err != nil {
+			panic(fmt.Sprintf("demo sample %q: %v", id, err))
+		}
+		sample.MimeType = info.MimeType
+		sample.FileSizeBytes = int64(len(data))
+		if info.PageCount != nil {
+			sample.PageCount = *info.PageCount
+		}
+		defs[id] = sample
+	}
+	return defs
+}
+
+// SeedDemoSamples writes the embedded sample assets to the configured object store.
+func SeedDemoSamples(ctx context.Context, store ObjectStore) error {
+	if store == nil {
+		return errors.New("nil object store")
+	}
+	for id, sample := range demoSamples {
+		data, err := demoSampleFiles.ReadFile(sample.CachedPath)
+		if err != nil {
+			return fmt.Errorf("read demo sample %q: %w", id, err)
+		}
+		if err := store.Put(ctx, sample.CachedPath, bytes.NewReader(data), sample.FileSizeBytes, sample.MimeType); err != nil {
+			return fmt.Errorf("seed demo sample %q: %w", id, err)
+		}
+	}
+	return nil
 }
 
 type DemoSanitize struct {
@@ -210,6 +239,7 @@ func (d *DemoSanitize) createSample(w http.ResponseWriter, r *http.Request, samp
 		ScanURLs:             []string{},
 		DeleteRawImmediately: false,
 	}); err != nil {
+		deleteJobBestEffort(d.Store, job.ID, d.Logger)
 		d.Logger.Error("demo.enqueue_failed", "error", err)
 		httpx.WriteError(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
@@ -272,6 +302,7 @@ func (d *DemoSanitize) createUploadedDemo(w http.ResponseWriter, r *http.Request
 		DeleteRawImmediately: false,
 	}); err != nil {
 		deleteObjectBestEffort(d.Storage, key, d.Logger)
+		deleteJobBestEffort(d.Store, job.ID, d.Logger)
 		d.Logger.Error("demo.enqueue_failed", "error", err)
 		httpx.WriteError(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
 		return

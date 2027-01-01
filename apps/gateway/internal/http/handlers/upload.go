@@ -43,6 +43,7 @@ var (
 
 type JobStore interface {
 	CreateJob(ctx context.Context, in model.JobCreate) (model.Job, error)
+	DeleteJob(ctx context.Context, id string) error
 }
 
 type ObjectStore interface {
@@ -253,6 +254,19 @@ func deleteObjectBestEffort(store ObjectStore, key string, logger *slog.Logger) 
 	if err := store.Delete(ctx, key); err != nil {
 		if logger != nil {
 			logger.Warn("upload.cleanup_failed", "error", err)
+		}
+	}
+}
+
+func deleteJobBestEffort(store JobStore, id string, logger *slog.Logger) {
+	if store == nil || id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.DeleteJob(ctx, id); err != nil {
+		if logger != nil {
+			logger.Warn("upload.job_cleanup_failed", "error", err)
 		}
 	}
 }

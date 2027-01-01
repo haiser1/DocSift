@@ -176,6 +176,52 @@ func TestIPRateLimit(t *testing.T) {
 	}
 }
 
+func TestIPRateLimitIgnoresForwardedFor(t *testing.T) {
+	limiter, _ := newRateLimiter(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	handler := IPRateLimit(limiter, "auth_login", 1, discardLogger())(next)
+
+	do := func(xff string) int {
+		req := httptest.NewRequest(http.MethodGet, "/v1/auth/google/login", nil)
+		req.RemoteAddr = "203.0.113.9:1234"
+		req.Header.Set("X-Forwarded-For", xff)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := do("198.51.100.1"); code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", code)
+	}
+	if code := do("198.51.100.2"); code != http.StatusTooManyRequests {
+		t.Errorf("spoofed X-Forwarded-For status = %d, want 429", code)
+	}
+}
+
+func TestRequireScope(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	handler := chimw.RequestID(RequireScope(ScopeSanitizeWrite)(next))
+
+	run := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := run(withAPIKey(context.Background(), model.APIKeyPrincipal{Scopes: []string{"jobs:read"}}))
+	if rec.Code != http.StatusForbidden || decodeError(t, rec).Error.Code != "insufficient_scope" {
+		t.Errorf("missing scope status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = run(withAPIKey(context.Background(), model.APIKeyPrincipal{Scopes: []string{ScopeSanitizeWrite}}))
+	if rec.Code != http.StatusOK {
+		t.Errorf("with scope status=%d", rec.Code)
+	}
+	rec = run(context.Background())
+	if rec.Code != http.StatusOK {
+		t.Errorf("JWT/no API key status=%d", rec.Code)
+	}
+}
+
 func TestIPRateLimitFailsOpenOnRedisError(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 50 * time.Millisecond, ReadTimeout: 50 * time.Millisecond})
 	t.Cleanup(func() { _ = client.Close() })

@@ -4,8 +4,9 @@ info:
   version: 1.0.0
   description: |
     Shared contract for the DocSift gateway (`apps/gateway`) and consumers (`apps/web`, worker).
-    Phase 1 endpoints (health, auth, API keys) are implemented; sanitize/jobs/SSE/artifacts/integrations
-    are defined here for the Phase 2/3 implementation. See `contracts/sse-events.md` for stream details.
+    Health, auth, API keys, and upload intake (sanitize/demo sanitize) are implemented; jobs/SSE/artifacts
+    and integrations are defined here for the Phase 2/3 implementation. See `contracts/sse-events.md`
+    for stream details.
   license:
     name: MIT
     identifier: MIT
@@ -89,6 +90,8 @@ paths:
                 type: string
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
         '503':
           description: Google OAuth is not configured (`oauth_not_configured`).
           content:
@@ -177,13 +180,17 @@ paths:
       security: []
       responses:
         '204':
-          description: Logged out; `ds_access` and `ds_refresh` cookies cleared.
+          description: Refresh token revoked; `ds_access` and `ds_refresh` cookies cleared.
           headers:
             Set-Cookie:
               schema:
                 type: string
         '500':
-          $ref: '#/components/responses/InternalError'
+          description: Failed to revoke the refresh token (`internal_error`); cookies are left intact.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /v1/auth/me:
     get:
@@ -202,6 +209,8 @@ paths:
                 $ref: '#/components/schemas/User'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/api-keys:
     get:
@@ -220,6 +229,8 @@ paths:
                 $ref: '#/components/schemas/APIKeyListResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       operationId: createApiKey
       tags: [API Keys]
@@ -305,6 +316,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/sanitize:
     post:
@@ -312,8 +325,9 @@ paths:
       tags: [Sanitize]
       summary: Upload a document for sanitization (authenticated)
       description: |
-        Multipart upload. Accepts JWT cookies/bearer or API key. Stores raw bytes under a random
-        UUID key, inserts a job, and enqueues metadata-only JSON on Redis Stream `docsift:jobs`.
+        Multipart upload. Accepts JWT cookies/bearer or API key (`sanitize:write` scope required).
+        Stores raw bytes under a random UUID key, inserts a job, and enqueues metadata-only JSON on
+        Redis Stream `docsift:jobs`.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -335,6 +349,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -388,7 +404,7 @@ paths:
       operationId: deleteJob
       tags: [Jobs]
       summary: Delete a job and its stored objects immediately
-      description: Owner only. Deletes raw/clean/xray/report objects then soft-deletes the job row.
+      description: Owner only. Deletes raw/clean/xray/markdown/report objects then soft-deletes the job row.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -758,6 +774,7 @@ components:
       type: apiKey
       in: header
       name: X-API-Key
+      description: API keys must carry the endpoint's required scope (e.g. `sanitize:write` for `POST /v1/sanitize`).
     demoJobToken:
       type: apiKey
       in: header
@@ -798,6 +815,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     Unauthorized:
       description: Authentication missing or invalid (`unauthorized`, `invalid_api_key`, `invalid_refresh_token`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated API key lacks the required scope (`insufficient_scope`).
       content:
         application/json:
           schema:

@@ -133,6 +133,7 @@ func (s *Sanitize) Upload(w http.ResponseWriter, r *http.Request) {
 		DeleteRawImmediately: deleteRaw,
 	}); err != nil {
 		deleteObjectBestEffort(s.Storage, key, s.Logger)
+		deleteJobBestEffort(s.Store, job.ID, s.Logger)
 		s.Logger.Error("sanitize.enqueue_failed", "error", err)
 		httpx.WriteError(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
 		return

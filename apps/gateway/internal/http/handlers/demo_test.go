@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +136,72 @@ func TestDemoSampleCatalog(t *testing.T) {
 				t.Errorf("sample job touched storage: puts=%+v deletes=%v", objectStore.puts, objectStore.deletes)
 			}
 		})
+	}
+}
+
+func TestDemoSampleAssetsMetadataMatches(t *testing.T) {
+	if len(demoSamples) != 6 {
+		t.Fatalf("demoSamples = %d, want 6", len(demoSamples))
+	}
+	for id, sample := range demoSamples {
+		data, err := demoSampleFiles.ReadFile(sample.CachedPath)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		info, err := security.InspectUpload(data, maxDemoPDFPages)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if sample.FileSizeBytes != int64(len(data)) {
+			t.Errorf("%s: FileSizeBytes = %d, want %d", id, sample.FileSizeBytes, len(data))
+		}
+		if sample.MimeType != info.MimeType {
+			t.Errorf("%s: MimeType = %q, want %q", id, sample.MimeType, info.MimeType)
+		}
+		wantPages := 0
+		if info.PageCount != nil {
+			wantPages = *info.PageCount
+		}
+		if sample.PageCount != wantPages {
+			t.Errorf("%s: PageCount = %d, want %d", id, sample.PageCount, wantPages)
+		}
+	}
+}
+
+func TestSeedDemoSamples(t *testing.T) {
+	store := &fakeObjectStore{}
+	if err := SeedDemoSamples(context.Background(), store); err != nil {
+		t.Fatalf("SeedDemoSamples() error = %v", err)
+	}
+	if len(store.puts) != len(demoSamples) {
+		t.Fatalf("puts = %d, want %d", len(store.puts), len(demoSamples))
+	}
+	byKey := make(map[string]putCall, len(store.puts))
+	for _, put := range store.puts {
+		byKey[put.key] = put
+	}
+	for id, sample := range demoSamples {
+		put, ok := byKey[sample.CachedPath]
+		if !ok {
+			t.Errorf("%s: sample key %q was not seeded", id, sample.CachedPath)
+			continue
+		}
+		data, err := demoSampleFiles.ReadFile(sample.CachedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(put.data, data) {
+			t.Errorf("%s: seeded bytes differ from embedded asset", id)
+		}
+		if put.contentType != sample.MimeType || int64(len(put.data)) != sample.FileSizeBytes {
+			t.Errorf("%s: seeded content type/size = %q/%d", id, put.contentType, len(put.data))
+		}
+	}
+	if err := SeedDemoSamples(context.Background(), nil); err == nil {
+		t.Error("SeedDemoSamples(nil store) returned nil error")
+	}
+	if err := SeedDemoSamples(context.Background(), &fakeObjectStore{putErr: errTest}); err == nil {
+		t.Error("SeedDemoSamples() returned nil error on put failure")
 	}
 }
 
@@ -324,7 +392,7 @@ func TestDemoStorageAndQueueFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("queue failure deletes object", func(t *testing.T) {
+	t.Run("queue failure deletes object and job row", func(t *testing.T) {
 		handler, store, objectStore, jobQueue := newDemoHandler()
 		jobQueue.err = errTest
 		req := multipartRequest(t, http.MethodPost, "/v1/demo/sanitize", nil, "photo.png", testPNG)
@@ -333,8 +401,26 @@ func TestDemoStorageAndQueueFailures(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", rec.Code)
 		}
-		if len(store.jobs) != 1 || len(objectStore.deletes) != 1 || objectStore.deletes[0] != objectStore.puts[0].key {
-			t.Errorf("jobs=%d puts=%+v deletes=%v", len(store.jobs), objectStore.puts, objectStore.deletes)
+		if len(store.jobs) != 1 || len(store.deleted) != 1 || store.deleted[0] != testJobID {
+			t.Errorf("created=%d deleted=%v", len(store.jobs), store.deleted)
+		}
+		if len(objectStore.deletes) != 1 || objectStore.deletes[0] != objectStore.puts[0].key {
+			t.Errorf("puts=%+v deletes=%v", objectStore.puts, objectStore.deletes)
+		}
+	})
+
+	t.Run("sample queue failure removes job row but keeps cached sample", func(t *testing.T) {
+		handler, store, objectStore, jobQueue := newDemoHandler()
+		jobQueue.err = errTest
+		rec := serveDemo(t, handler, newDemoJSONRequest(`{"sample_id":"clean-invoice"}`))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		if len(store.jobs) != 1 || len(store.deleted) != 1 || store.deleted[0] != testJobID {
+			t.Errorf("created=%d deleted=%v", len(store.jobs), store.deleted)
+		}
+		if len(objectStore.deletes) != 0 || len(objectStore.puts) != 0 {
+			t.Errorf("sample request touched storage: puts=%+v deletes=%v", objectStore.puts, objectStore.deletes)
 		}
 	})
 }
