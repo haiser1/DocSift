@@ -1,0 +1,79 @@
+{
+  "id": "0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e",
+  "filename": "clean-invoice-2027-01.pdf",
+  "mime_type": "application/pdf",
+  "file_size_bytes": 184320,
+  "page_count": 2,
+  "profile": "balanced",
+  "status": "completed",
+  "verdict": "ALLOW",
+  "risk_score": 0.04,
+  "layers_triggered": ["L1", "L2", "L4"],
+  "storage_backend": "local",
+  "ttl_hours": 24,
+  "expires_at": "2027-01-16T10:00:02Z",
+  "deleted_at": null,
+  "created_at": "2027-01-15T10:00:00Z",
+  "completed_at": "2027-01-15T10:00:02Z",
+  "error_code": null,
+  "findings": [
+    {
+      "id": "f1a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c",
+      "job_id": "0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e",
+      "page": 1,
+      "finding_type": "benign_ocr_candidate",
+      "layer": "L1",
+      "severity": "low",
+      "region_hint": "p1:72,640,420,18",
+      "excerpt": null,
+      "action_taken": "logged",
+      "created_at": "2027-01-15T10:00:01Z"
+    }
+  ],
+  "metrics": {
+    "processing_ms": 1840,
+    "layers_ms": {
+      "L1": 820,
+      "L2": 110,
+      "L3": 410,
+      "L4": 500
+    },
+    "nebius": {
+      "text_model": "nvidia/Nemotron-3_5-Lightning",
+      "vision_model": "nvidia/Nemotron-3.5-Super-VL",
+      "calls": 1,
+      "tokens_in": 412,
+      "tokens_out": 84,
+      "cost_usd": 0.0009
+    },
+    "tavily_calls": 0,
+    "cost_usd": 0.0009
+  },
+  "artifacts": {
+    "clean": {
+      "available": true,
+      "content_type": "application/pdf",
+      "size_bytes": 174200,
+      "download_url": "/v1/artifacts/0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e/clean"
+    },
+    "markdown": {
+      "available": true,
+      "content_type": "text/markdown",
+      "size_bytes": 2210,
+      "download_url": "/v1/artifacts/0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e/markdown"
+    },
+    "report": {
+      "available": true,
+      "content_type": "application/json",
+      "size_bytes": 5120,
+      "download_url": "/v1/artifacts/0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e/report"
+    },
+    "xray": {
+      "available": true,
+      "page_count": 2,
+      "width": 2480,
+      "height": 3508,
+      "download_url": "/v1/artifacts/0f0b6d1e-2c3a-4b5c-8d7e-9f1a2b3c4d5e/xray"
+    }
+  }
+}

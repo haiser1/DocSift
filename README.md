@@ -2,7 +2,7 @@
 
 **Multimodal Document Sanitizer Gateway for AI Agents & RAG** — drop-in Content Disarm & Reconstruction (CDR) plus a prompt-injection shield before untrusted documents reach a RAG pipeline or AI agent.
 
-See `AGENT.md` and `implementation_plan.md` for the binding architecture, security invariants, and full roadmap.
+See `AGENTS.md` and `implementation_plan.md` for the binding architecture, security invariants, and full roadmap.
 
 ## Status: Phase 1 complete
 
