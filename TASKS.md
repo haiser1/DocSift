@@ -1,6 +1,6 @@
 # DocSift — Team Task Plan (2 people, async-first)
 
-Source of truth: `implementation_plan.md` and `AGENT.md`. This file splits the remaining work into independently deliverable tasks so both people can work in parallel without waiting on each other.
+Source of truth: `implementation_plan.md` and `AGENTS.md`. This file splits the remaining work into independently deliverable tasks so both people can work in parallel without waiting on each other.
 
 ## Team split (swap tracks if skill sets differ)
 

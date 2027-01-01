@@ -38,7 +38,6 @@ Binding operating contract for AI agents and humans in **DocSift**. Read this fi
 | `contracts/`, root `AGENTS.md`, `CLAUDE.md`, `README.md`, `implementation_plan.md` | both | only in a focused contract/docs PR | **human approval from both owners** | no unilateral agent rewrite |
 | `.github/` | `@haiser1` (BE) | BE agent with human approval | **human approval required** | FE agent must never edit |
 
-- Root `AGENT.md` is a 1-line pointer to this file; do not duplicate rules there.
 - Security/invariant changes (auth, ownership checks, storage, sandbox, secrets) require explicit human review even inside an owned folder.
 
 ## Contract-first rule
