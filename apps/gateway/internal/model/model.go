@@ -52,6 +52,27 @@ type APIKeyPrincipal struct {
 	User         User
 }
 
+type JobCreate struct {
+	UserID            *string
+	APIKeyID          *string
+	ClientIPHash      *string
+	FilenameSanitized string
+	MimeType          string
+	FileSizeBytes     int64
+	PageCount         *int
+	Profile           string
+	StorageBackend    string
+	RawObjectKey      *string
+	DemoTokenHash     *string
+	TTLHours          int
+	ExpiresAt         time.Time
+}
+
+type Job struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type ExpiredJob struct {
 	ID              string
 	RawObjectKey    string

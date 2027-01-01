@@ -14,6 +14,7 @@ import (
 	"github.com/docsift/gateway/internal/config"
 	gatewayhttp "github.com/docsift/gateway/internal/http"
 	"github.com/docsift/gateway/internal/http/handlers"
+	"github.com/docsift/gateway/internal/queue"
 	"github.com/docsift/gateway/internal/ratelimit"
 	"github.com/docsift/gateway/internal/repo"
 	"github.com/docsift/gateway/internal/security"
@@ -93,14 +94,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	limiter := ratelimit.New(rdb)
 	tokens := security.NewTokenManager(cfg.JWTSecret, cfg.AccessTokenTTL)
 	provider := handlers.NewGoogleOAuth(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.GoogleRedirectURL)
+	producer := queue.NewProducer(rdb)
 
 	router := gatewayhttp.NewRouter(gatewayhttp.RouterDeps{
-		Config:  &cfg,
-		Logger:  logger,
-		Limiter: limiter,
-		Tokens:  tokens,
-		Auth:    handlers.NewAuth(cfg, store, tokens, provider, logger),
-		APIKeys: handlers.NewAPIKeys(store, logger),
+		Config:       &cfg,
+		Logger:       logger,
+		Limiter:      limiter,
+		Tokens:       tokens,
+		APIKeyAuth:   store,
+		Auth:         handlers.NewAuth(cfg, store, tokens, provider, logger),
+		APIKeys:      handlers.NewAPIKeys(store, logger),
+		Sanitize:     handlers.NewSanitize(store, objectStore, producer, cfg.DefaultTTLHours, logger),
+		DemoSanitize: handlers.NewDemoSanitize(store, objectStore, producer, cfg.DefaultTTLHours, logger),
 		Health: &handlers.Health{
 			DB:      store,
 			Redis:   redisPinger{client: rdb},

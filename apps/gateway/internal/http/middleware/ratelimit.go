@@ -57,6 +57,11 @@ func checkRateLimit(w http.ResponseWriter, r *http.Request, limiter Limiter, key
 	return true
 }
 
+// ClientIP returns the client host without port, as used for rate-limit keys.
+func ClientIP(r *http.Request) string {
+	return clientIP(r)
+}
+
 func clientIP(r *http.Request) string {
 	addr := strings.TrimSpace(r.RemoteAddr)
 	if host, _, err := net.SplitHostPort(addr); err == nil {

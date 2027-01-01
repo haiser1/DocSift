@@ -307,6 +307,112 @@ func TestAPIKeyAuth(t *testing.T) {
 	})
 }
 
+func TestRequireAuth(t *testing.T) {
+	tokens := security.NewTokenManager([]byte(strings.Repeat("k", 32)), 15*time.Minute)
+	jwt, err := tokens.IssueAccess("user-1", "alice@example.com", "Alice", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, prefix, hash, err := security.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeAPIKeyStore{principal: model.APIKeyPrincipal{
+		APIKeyID:     "key-1",
+		KeyPrefix:    prefix,
+		RateLimitRPM: 10,
+		User:         model.User{ID: "key-user", Email: "dev@example.com"},
+	}}
+	limiter, _ := newRateLimiter(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := UserFromContext(r.Context()); !ok {
+			t.Error("handler reached without user in context")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := chimw.RequestID(RequireAuth(tokens, store, limiter, discardLogger())(next))
+
+	t.Run("jwt bearer", func(t *testing.T) {
+		before := store.calls
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if store.calls != before {
+			t.Error("JWT request queried API key store")
+		}
+	})
+
+	t.Run("jwt cookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		req.AddCookie(&http.Cookie{Name: security.AccessCookieName, Value: jwt})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("x-api-key", func(t *testing.T) {
+		before := store.calls
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		req.Header.Set("X-API-Key", full)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if store.calls != before+1 || store.lastHash != hash {
+			t.Errorf("store calls/hash = %d/%q", store.calls-before, store.lastHash)
+		}
+		if rec.Header().Get("X-RateLimit-Limit") != "10" {
+			t.Errorf("X-RateLimit-Limit = %q", rec.Header().Get("X-RateLimit-Limit"))
+		}
+	})
+
+	t.Run("bearer api key", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		req.Header.Set("Authorization", "Bearer "+full)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("malformed api key rejected without lookup", func(t *testing.T) {
+		before := store.calls
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		req.Header.Set("X-API-Key", "ds_live_short")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+		if body := decodeError(t, rec); body.Error.Code != "invalid_api_key" {
+			t.Errorf("error code = %q", body.Error.Code)
+		}
+		if store.calls != before {
+			t.Error("store was queried for malformed API key")
+		}
+	})
+
+	t.Run("missing credentials", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sanitize", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+		if body := decodeError(t, rec); body.Error.Code != "unauthorized" {
+			t.Errorf("error code = %q", body.Error.Code)
+		}
+	})
+}
+
 func TestRecoverer(t *testing.T) {
 	h := chimw.RequestID(Recoverer(discardLogger())(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom-secret-stack")

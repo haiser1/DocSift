@@ -16,13 +16,16 @@ import (
 )
 
 type RouterDeps struct {
-	Config  *config.Config
-	Logger  *slog.Logger
-	Limiter middleware.Limiter
-	Tokens  *security.TokenManager
-	Auth    *handlers.Auth
-	APIKeys *handlers.APIKeys
-	Health  *handlers.Health
+	Config       *config.Config
+	Logger       *slog.Logger
+	Limiter      middleware.Limiter
+	Tokens       *security.TokenManager
+	APIKeyAuth   middleware.APIKeyAuthenticator
+	Auth         *handlers.Auth
+	APIKeys      *handlers.APIKeys
+	Sanitize     *handlers.Sanitize
+	DemoSanitize *handlers.DemoSanitize
+	Health       *handlers.Health
 }
 
 func NewRouter(deps RouterDeps) http.Handler {
@@ -65,6 +68,15 @@ func NewRouter(deps RouterDeps) http.Handler {
 		r.Get("/auth/google/callback", deps.Auth.Callback)
 		r.Post("/auth/refresh", deps.Auth.Refresh)
 		r.Post("/auth/logout", deps.Auth.Logout)
+
+		demoRPM := 10
+		if deps.Config != nil && deps.Config.DemoRateLimitRPM > 0 {
+			demoRPM = deps.Config.DemoRateLimitRPM
+		}
+		r.With(middleware.IPRateLimit(deps.Limiter, "demo_sanitize", demoRPM, deps.Logger)).
+			Post("/demo/sanitize", deps.DemoSanitize.Create)
+		r.With(middleware.RequireAuth(deps.Tokens, deps.APIKeyAuth, deps.Limiter, deps.Logger)).
+			Post("/sanitize", deps.Sanitize.Upload)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireJWT(deps.Tokens))
