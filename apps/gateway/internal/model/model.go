@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type User struct {
 	ID          string    `json:"id"`
@@ -80,4 +83,44 @@ type ExpiredJob struct {
 	XRayObjectKey     string
 	MarkdownObjectKey string
 	ReportObjectKey   string
+}
+
+type JobRecord struct {
+	ID              string          `json:"id"`
+	Filename        string          `json:"filename"`
+	MimeType        string          `json:"mime_type"`
+	FileSizeBytes   int64           `json:"file_size_bytes"`
+	PageCount       *int            `json:"page_count"`
+	Profile         string          `json:"profile"`
+	Status          string          `json:"status"`
+	Verdict         *string         `json:"verdict"`
+	RiskScore       *float64        `json:"risk_score"`
+	LayersTriggered []string        `json:"layers_triggered"`
+	StorageBackend  string          `json:"storage_backend"`
+	TTLHours        int             `json:"ttl_hours"`
+	ExpiresAt       time.Time       `json:"expires_at"`
+	DeletedAt       *time.Time      `json:"deleted_at"`
+	CreatedAt       time.Time       `json:"created_at"`
+	CompletedAt     *time.Time      `json:"completed_at"`
+	ErrorCode       *string         `json:"error_code"`
+	RawObjectKey    *string         `json:"-"`
+	CleanObjectKey  *string         `json:"-"`
+	XRayObjectKey   *string         `json:"-"`
+	MarkdownKey     *string         `json:"-"`
+	ReportObjectKey *string         `json:"-"`
+	Metrics         json.RawMessage `json:"metrics,omitempty"`
+	Findings        []Finding       `json:"findings,omitempty"`
+}
+
+type Finding struct {
+	ID          string    `json:"id"`
+	JobID       string    `json:"job_id"`
+	Page        *int      `json:"page"`
+	FindingType string    `json:"finding_type"`
+	Layer       string    `json:"layer"`
+	Severity    string    `json:"severity"`
+	RegionHint  *string   `json:"region_hint"`
+	Excerpt     *string   `json:"excerpt"`
+	ActionTaken string    `json:"action_taken"`
+	CreatedAt   time.Time `json:"created_at"`
 }

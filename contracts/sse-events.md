@@ -1,14 +1,25 @@
 # DocSift SSE Contract
 
-`GET /v1/jobs/{id}/stream` proxies Redis pub/sub channel `docsift:job:<job_id>:events` as Server-Sent Events.
+`GET /v1/jobs/{id}/stream` proxies Redis pub/sub channel `docsift:job:<job_id>:events` as Server-Sent Events. The gateway relays payloads, assigns SSE ids, and closes the stream on `done` or when the job is deleted or expired.
 
 ## Auth and transport
 
 - JWT jobs: `ds_access` HttpOnly cookie. Demo jobs: `?token=<job_token>` (EventSource cannot set headers); only `SHA-256(job_token)` is stored and it expires with the job.
 - Non-owner, deleted, or expired jobs return HTTP `404` with the standard JSON error before the stream starts; unauthenticated requests return `401`.
 - Response headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no`.
-- Framing: optional `retry: 3000` on connect; every event has `id:` (monotonic per job), `event:` (`progress` | `finding` | `done`), and one-line `data:` JSON. Heartbeat comment `: ping` every 15 s.
-- If the job is already terminal on connect, emit one `done` event and close. Otherwise emit the current stage snapshot, then live events, then `done` and close.
+- Framing: `retry: 3000` is sent first on connect; every event has `id:` (monotonic per connection: a numeric or numeric-string id from a pub/sub envelope is used when it is greater than the previous id, otherwise the previous id + 1), `event:` (`progress` | `finding` | `done`), and one-line `data:` JSON. Heartbeat comment `: ping` every 15 s.
+- If the job is already terminal on connect, emit `retry`, one `done` event (`id: 1`), and close. Active jobs receive live events only; there is no snapshot on connect.
+- After relaying a `progress` event the gateway reloads the job: if it is now terminal, it emits a `done` event built from the job record and closes. A worker-published `done` is relayed directly. `finding` events are relayed without a reload. If the job disappears (deleted or expired), the stream closes without `done`.
+
+## Redis pub/sub payload
+
+Workers publish one JSON object per message to `docsift:job:<job_id>:events`. The object is the event payload (the SSE `data` value), not an SSE frame. The gateway derives the event name from the payload:
+
+- contains `finding_type` -> `finding`
+- has `job_id` and `status` `completed` or `failed` -> `done`
+- otherwise -> `progress`
+
+An envelope is also accepted: `{"id": <int|numeric string>, "event"|"type": "progress"|"finding"|"done", "data": {...}}`. When `data` is present, the inner object is sent as `data` (an envelope-level `status` is copied into `data`) and `event`/`type` overrides the inferred name. Only metadata/event JSON is published; never raw document bytes.
 
 ## Event: `progress`
 
@@ -65,7 +76,7 @@ Emitted once per finding as soon as detected, before `done`. `data` is the same 
 
 ## Event: `done` (terminal)
 
-Exactly one `done` per stream; the server closes the connection after it. `status` is `completed` or `failed`.
+Exactly one `done` per stream; the server closes the connection after it. It is relayed from the worker or synthesized by the gateway from the job row when a reloaded job is terminal. `status` is `completed` or `failed`.
 
 ```json
 {
@@ -84,7 +95,7 @@ On failure, `status` is `failed`, `verdict` and `risk_score` are `null`, and `er
 ## Reconnect and disconnect
 
 - Client should set `EventSource` and close it on unmount and after receiving `done` (prevents reconnect loops).
-- Auto-reconnect uses the `retry` hint; there is **no** replay buffer and `Last-Event-ID` is not honored. On reconnect the server sends the current snapshot: a terminal job sends `done` and closes; an active job resends current `progress` state then continues live.
+- Auto-reconnect uses the `retry` hint; there is **no** replay buffer, no snapshot, and `Last-Event-ID` is not honored. On reconnect a terminal job sends `retry`, `done`, and closes; an active job only receives live events from that point, so the client keeps the last state it already rendered.
 - A `404` on reconnect means the job was deleted or expired; stop retrying.
 - If the job is deleted while streaming, the server closes the connection; a reconnect gets `404`.
 - Gateway unsubscribes from Redis when the client disconnects; multiple viewers may subscribe to the same job.

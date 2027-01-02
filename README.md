@@ -4,9 +4,9 @@
 
 See `AGENTS.md` and `implementation_plan.md` for the binding architecture, security invariants, and full roadmap.
 
-## Status: Phase 1 complete; upload intake implemented
+## Status: Phase 1 complete; upload intake and job APIs implemented
 
-Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake:
+Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake and job read/stream/artifact APIs:
 
 - Monorepo scaffolding, `docker-compose.yml` (Go gateway, Python worker placeholder, PostgreSQL, Redis), SQL migrations.
 - Go `chi` gateway with `healthz` / `readyz` and 30-second read/write HTTP timeouts.
@@ -15,9 +15,11 @@ Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake:
 - Redis fixed-window rate limiter (hashed IP keys for auth, per-key RPM for API key auth).
 - Cloudflare R2 storage adapter with automatic local-disk fallback (+ structured warning) and a 15-minute TTL sweeper for expired jobs.
 - Upload intake: `POST /v1/demo/sanitize` (public, per-IP limited, multipart or built-in samples) and `POST /v1/sanitize` (JWT or API key with `sanitize:write`). Magic-byte validation, PDF page parsing, raw object storage, job row persistence, metadata-only Redis Stream enqueue, and six embedded demo samples seeded at startup.
+- Job reads and management: `GET /v1/jobs` (JWT, own non-deleted jobs), `GET /v1/jobs/{id}` (findings, metrics, artifact metadata), `DELETE /v1/jobs/{id}` (owner; deletes objects then soft-deletes), and `GET /v1/artifacts/{id}/{artifact}` (`clean`/`markdown`/`report`/`xray`; local stream or 302 to an R2 presigned URL). Non-owner, deleted, or expired jobs return `404`.
+- SSE stream `GET /v1/jobs/{id}/stream`: relays Redis pub/sub payloads as `progress`/`finding`/`done` events with monotonic ids and 15-second `: ping` heartbeats; a terminal job on connect gets `done` and closes; deleted jobs close the stream.
 - Python worker scaffold (Redis connectivity only; sanitizer pipeline arrives in Phase 2).
 
-Job reads, SSE streaming, artifacts, integration routes, delete, the sanitizer pipeline, and the Next.js UI are intentionally not built yet.
+Integration routes, the sanitizer pipeline, multi-page X-Ray previews, and the Next.js UI are intentionally not built yet.
 
 ## Quickstart
 
@@ -51,22 +53,28 @@ PostgreSQL is exposed on `localhost:5440` and Redis on `localhost:6380`. Migrati
 | `DELETE /v1/api-keys/{id}` | JWT | Revoke a user-owned key. |
 | `POST /v1/demo/sanitize` | Public, IP rate limited | Upload (max 5 MB / 3 pages) or request a built-in `sample_id`; returns `202 {job_id, job_token}`. |
 | `POST /v1/sanitize` | JWT or API key (`sanitize:write`) | Multipart PDF/image upload up to 25 MB / 500 PDF pages (images unrestricted by page count); stores raw bytes, inserts a job, enqueues metadata-only JSON, returns `202 {job_id}`. |
+| `GET /v1/jobs` | JWT | List the caller's non-deleted jobs newest first (up to 200); object keys, findings, and metrics omitted. |
+| `GET /v1/jobs/{id}` | JWT, API key (`jobs:read`), or demo token | Job detail with findings, metrics, and artifact metadata. Non-owner, deleted, or expired jobs return `404`. |
+| `DELETE /v1/jobs/{id}` | JWT, API key (`jobs:read`), or demo token | Owner only. Deletes `raw`/`clean`/`xray`/`markdown`/`report` objects, then soft-deletes the job row and clears its keys; returns `204`. |
+| `GET /v1/jobs/{id}/stream` | JWT, API key (`jobs:read`), or demo `?token=<job_token>` | SSE stream (`progress`, `finding`, `done`) relayed from Redis pub/sub; `retry: 3000`, monotonic `id:`, 15 s `: ping` heartbeat; no snapshot or replay. |
+| `GET /v1/artifacts/{id}/{artifact}` | JWT, API key (`jobs:read`), or demo token | Owner only. `artifact` is `clean`, `markdown`, `report`, or `xray`; streams bytes locally or redirects `302` to an R2 presigned URL. X-Ray `page` accepts only `1` for now. |
 
-Errors use `{"error":{"code":"...","message":"...","request_id":"..."}}`. All responses send `X-Request-Id`; all `/v1/` responses send `Cache-Control: no-store`.
+Errors use `{"error":{"code":"...","message":"...","request_id":"..."}}`. All responses send `X-Request-Id`; JSON `/v1/` responses send `Cache-Control: no-store` (SSE sends `no-cache`).
 
 ### Authentication details
 
 - Access JWT: `HS256`, 15 minutes, HttpOnly/Secure/SameSite=Lax cookie `ds_access` (or `Authorization: Bearer <jwt>` for non-browser clients).
 - Refresh token: opaque 32-byte random value in HttpOnly cookie `ds_refresh` (path `/v1/auth`), stored as SHA-256 only, rotated atomically on refresh.
 - OAuth state cookie: HMAC-SHA256 signed payload holding `state` + PKCE verifier, 10-minute TTL, path `/v1/auth/google`.
-- API keys: `ds_live_<prefix8>_<43-char base62 secret>`. Only `key_prefix` and `SHA-256(full_key)` are stored. The API-key auth middleware (`Authorization: Bearer ds_live_...` or `X-API-Key`) applies each key's per-minute limit; `POST /v1/sanitize` additionally requires the `sanitize:write` scope (missing scope returns `403 insufficient_scope`).
+- API keys: `ds_live_<prefix8>_<43-char base62 secret>`. Only `key_prefix` and `SHA-256(full_key)` are stored. The API-key auth middleware (`Authorization: Bearer ds_live_...` or `X-API-Key`) applies each key's per-minute limit; `POST /v1/sanitize` requires the `sanitize:write` scope, and `GET /v1/jobs/{id}`, `DELETE /v1/jobs/{id}`, stream, and artifact routes require `jobs:read` (both are default scopes; missing scope returns `403 insufficient_scope`).
+- Demo jobs: REST reads/deletes/artifacts send `X-Job-Token: <job_token>` (or `?token=`); SSE uses `?token=<job_token>` because EventSource cannot set headers. Only `SHA-256(job_token)` is stored and it expires with the job.
 - Google OAuth requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and the redirect URI registered as `${PUBLIC_BASE_URL}/v1/auth/google/callback`. Without credentials, login returns `503 oauth_not_configured`.
 
 ## Storage, TTL, and local fallback
 
 - If all of `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` are set, the gateway uses Cloudflare R2 (S3-compatible endpoint, path-style).
 - If any is missing, it falls back to local disk at `LOCAL_STORAGE_PATH` (`/data/docsift-storage` in Compose), logs `storage.mode=local_fallback`, creates the directory with `0700`, writes files atomically with `0600`, and rejects path-traversal keys.
-- `DEFAULT_TTL_HOURS` defaults to `24` and must be within `1–168`. The TTL sweeper runs every `TTL_SWEEP_INTERVAL` (default `15m`): it deletes `raw`/`clean`/`xray`/`markdown`/`report` objects for jobs past `expires_at` and only then marks `deleted_at`. A failed object delete leaves the job for the next pass.
+- `DEFAULT_TTL_HOURS` defaults to `24` and must be within `1–168`. The TTL sweeper runs every `TTL_SWEEP_INTERVAL` (default `15m`): it deletes `raw`/`clean`/`xray`/`markdown`/`report` objects for jobs past `expires_at` and any soft-deleted rows still holding object keys, and only then marks `deleted_at`. A failed object delete leaves the job for the next pass. Expired jobs also return `404` on read routes even before the sweep.
 - Object keys are generated from random UUIDs (`security.NewObjectKey`), never user filenames.
 
 ## Development
@@ -104,7 +112,8 @@ uv run --extra dev pytest
 - The TTL sweeper runs inside the gateway process; if the gateway is not running, expired objects are not purged (configure an R2 lifecycle rule as a safety net).
 - Rate limiting fails **open** when Redis is unreachable (logged as `ratelimit.backend_error`) so auth stays available; switch to fail-closed if abuse becomes a concern.
 - Client IP rate limits use the direct TCP peer address; `X-Forwarded-For` / `X-Real-IP` are ignored. Behind a reverse proxy, all clients share the proxy's IP and rate limits until trusted-proxy support is added.
-- HTTP read and write timeouts are 30 seconds. The future SSE stream handler must extend its write deadline (e.g. via `http.ResponseController`) so long-lived streams are not cut off.
+- HTTP read and write timeouts are 30 seconds, except `/stream` routes: the gateway skips the timeout middleware for them and the SSE handler clears its write deadline, relying on the 15 s heartbeat and client disconnect. SSE has no replay buffer or snapshot on connect; reconnect gets live events only, so clients should refetch `GET /v1/jobs/{id}` to re-sync state.
+- X-Ray preview is single-page only for now (`?page=` values other than `1` return `404`); multi-page previews are deferred to the X-Ray pipeline phase.
 - `JWT_SECRET` is required when `ENV=production`. In development an ephemeral random secret is generated if unset, so sessions do not survive restarts.
 - Local-disk fallback is protected by filesystem permissions (`0700`/`0600`) but is not encrypted at rest.
 - OAuth refresh-token reuse detection is not implemented: a revoked/rotated token is rejected, but it does not revoke the whole session family.

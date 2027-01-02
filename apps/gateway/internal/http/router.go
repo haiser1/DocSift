@@ -3,6 +3,7 @@ package http
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/docsift/gateway/internal/config"
@@ -26,6 +27,7 @@ type RouterDeps struct {
 	Sanitize     *handlers.Sanitize
 	DemoSanitize *handlers.DemoSanitize
 	Health       *handlers.Health
+	Jobs         *handlers.Jobs
 }
 
 func NewRouter(deps RouterDeps) http.Handler {
@@ -34,7 +36,16 @@ func NewRouter(deps RouterDeps) http.Handler {
 	r.Use(middleware.ResponseRequestID)
 	r.Use(chimw.Logger)
 	r.Use(middleware.Recoverer(deps.Logger))
-	r.Use(chimw.Timeout(30 * time.Second))
+	timeout := chimw.Timeout(30 * time.Second)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/stream") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			timeout(next).ServeHTTP(w, r)
+		})
+	})
 	r.Use(middleware.SecurityHeaders)
 	if deps.Config != nil && deps.Config.WebBaseURL != "" {
 		r.Use(cors.Handler(cors.Options{
@@ -85,6 +96,15 @@ func NewRouter(deps RouterDeps) http.Handler {
 			r.Get("/api-keys", deps.APIKeys.List)
 			r.Post("/api-keys", deps.APIKeys.Create)
 			r.Delete("/api-keys/{id}", deps.APIKeys.Revoke)
+			r.Get("/jobs", deps.Jobs.List)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.OptionalAuth(deps.Tokens, deps.APIKeyAuth, deps.Limiter, deps.Logger))
+			r.Use(middleware.RequireScope(middleware.ScopeJobsRead))
+			r.Get("/jobs/{id}", deps.Jobs.Get)
+			r.Delete("/jobs/{id}", deps.Jobs.Delete)
+			r.Get("/jobs/{id}/stream", deps.Jobs.Stream)
+			r.Get("/artifacts/{id}/{artifact}", deps.Jobs.Artifact)
 		})
 	})
 

@@ -45,7 +45,10 @@ func APIKeyAuth(store APIKeyAuthenticator, limiter Limiter, logger *slog.Logger)
 	}
 }
 
-const ScopeSanitizeWrite = "sanitize:write"
+const (
+	ScopeSanitizeWrite = "sanitize:write"
+	ScopeJobsRead      = "jobs:read"
+)
 
 // RequireScope enforces the scope on API-key principals; JWT sessions pass through.
 func RequireScope(scope string) func(http.Handler) http.Handler {

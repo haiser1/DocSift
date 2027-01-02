@@ -430,7 +430,8 @@ paths:
       description: |
         Server-Sent Events (`text/event-stream`). Event names and payloads are defined in
         `contracts/sse-events.md`. Demo jobs must pass `?token=<job_token>`; JWT jobs use the
-        `ds_access` cookie. Stream ends with a `done` event on terminal state.
+        `ds_access` cookie. The gateway relays live pub/sub payloads, assigns monotonic event ids,
+        and sends no snapshot on connect. Stream ends with a `done` event on terminal state.
       security:
         - cookieAuth: []
         - demoQueryToken: []

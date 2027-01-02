@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/docsift/gateway/internal/http/middleware"
 	"github.com/docsift/gateway/internal/model"
 	"github.com/docsift/gateway/internal/ratelimit"
+	"github.com/docsift/gateway/internal/repo"
 	"github.com/docsift/gateway/internal/security"
 	"github.com/redis/go-redis/v9"
 )
@@ -80,6 +82,11 @@ func newTestRouter(t *testing.T, provider handlers.OAuthProvider) (http.Handler,
 
 func newTestRouterWithScopes(t *testing.T, provider handlers.OAuthProvider, scopes []string) (http.Handler, *security.TokenManager) {
 	t.Helper()
+	return newTestRouterWithJobs(t, provider, scopes, nil)
+}
+
+func newTestRouterWithJobs(t *testing.T, provider handlers.OAuthProvider, scopes []string, jobs handlers.JobsStore) (http.Handler, *security.TokenManager) {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -110,6 +117,7 @@ func newTestRouterWithScopes(t *testing.T, provider handlers.OAuthProvider, scop
 		APIKeys:      handlers.NewAPIKeys(store, nil),
 		Sanitize:     &handlers.Sanitize{},
 		DemoSanitize: &handlers.DemoSanitize{},
+		Jobs:         handlers.NewJobs(jobs, nil, nil, nil),
 		Health: &handlers.Health{
 			DB:      store,
 			Redis:   stubPinger{},
@@ -309,5 +317,68 @@ func TestRouterJWTAuthAndCORS(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("disallowed origin got CORS header %q", rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
+type deadlineJobsStore struct {
+	mu          sync.Mutex
+	sawDeadline bool
+}
+
+func (s *deadlineJobsStore) record(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, s.sawDeadline = ctx.Deadline()
+}
+
+func (s *deadlineJobsStore) ListJobs(context.Context, string) ([]model.JobRecord, error) {
+	return nil, nil
+}
+
+func (s *deadlineJobsStore) GetJob(ctx context.Context, _, _, _, _ string) (model.JobRecord, error) {
+	s.record(ctx)
+	return model.JobRecord{}, repo.ErrNotFound
+}
+
+func (s *deadlineJobsStore) ListJobFindings(context.Context, string) ([]model.Finding, error) {
+	return nil, nil
+}
+
+func (s *deadlineJobsStore) SoftDeleteJob(context.Context, string, string, string, string) error {
+	return repo.ErrNotFound
+}
+
+func (s *deadlineJobsStore) hasDeadline() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sawDeadline
+}
+
+func TestStreamRouteSkipsTimeout(t *testing.T) {
+	store := &deadlineJobsStore{}
+	router, tokens := newTestRouterWithJobs(t, stubProvider{configured: false}, nil, store)
+	raw, err := tokens.IssueAccess("user-1", "alice@example.com", "Alice", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jobID = "11111111-1111-4111-8111-111111111111"
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/"+jobID+"/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("stream status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	if store.hasDeadline() {
+		t.Error("stream route still carries a request deadline; the 30s timeout would cancel it")
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/v1/jobs/"+jobID, nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	router.ServeHTTP(rec, req)
+	if !store.hasDeadline() {
+		t.Error("non-stream jobs route lost its timeout deadline")
 	}
 }
