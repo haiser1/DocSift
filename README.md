@@ -4,9 +4,9 @@
 
 See `AGENTS.md` and `implementation_plan.md` for the binding architecture, security invariants, and full roadmap.
 
-## Status: Phase 1 complete; upload intake and job APIs implemented
+## Status: Phase 1 complete; backend and worker job lifecycle implemented
 
-Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake and job read/stream/artifact APIs:
+Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake, job read/stream/artifact APIs, and worker queue infrastructure:
 
 - Monorepo scaffolding, `docker-compose.yml` (Go gateway, Python worker placeholder, PostgreSQL, Redis), SQL migrations.
 - Go `chi` gateway with `healthz` / `readyz` and 30-second read/write HTTP timeouts.
@@ -17,9 +17,9 @@ Phase 1 delivers the foundation and auth layer, plus Phase 2 upload intake and j
 - Upload intake: `POST /v1/demo/sanitize` (public, per-IP limited, multipart or built-in samples) and `POST /v1/sanitize` (JWT or API key with `sanitize:write`). Magic-byte validation, PDF page parsing, raw object storage, job row persistence, metadata-only Redis Stream enqueue, and six embedded demo samples seeded at startup.
 - Job reads and management: `GET /v1/jobs` (JWT, own non-deleted jobs), `GET /v1/jobs/{id}` (findings, metrics, artifact metadata), `DELETE /v1/jobs/{id}` (owner; deletes objects then soft-deletes), and `GET /v1/artifacts/{id}/{artifact}` (`clean`/`markdown`/`report`/`xray`; local stream or 302 to an R2 presigned URL). Non-owner, deleted, or expired jobs return `404`.
 - SSE stream `GET /v1/jobs/{id}/stream`: relays Redis pub/sub payloads as `progress`/`finding`/`done` events with monotonic ids and 15-second `: ping` heartbeats; a terminal job on connect gets `done` and closes; deleted jobs close the stream.
-- Python worker scaffold (Redis connectivity only; sanitizer pipeline arrives in Phase 2).
+- Python worker (`apps/worker/src/docsift_worker/`): Redis Stream consumer (`docsift:jobs`, group `docsift-workers`), per-attempt job claims (`jobs.worker_claim_id`), stale-entry reclaim, Postgres job/finding persistence, report storage, SSE event publishing, local/R2 storage parity, and a one-shot sandboxed subprocess runner. The pipeline currently validates MIME/magic then fails with `not_implemented`; real parsers, detectors, CDR, and AI integrations arrive in A4+.
 
-Integration routes, the sanitizer pipeline, multi-page X-Ray previews, and the Next.js UI are intentionally not built yet.
+Actual sanitization/CDR, AI audit integrations, multi-page X-Ray previews, and the Next.js UI are intentionally not built yet.
 
 ## Quickstart
 
@@ -35,7 +35,19 @@ curl http://localhost:8080/healthz
 curl http://localhost:8080/readyz
 ```
 
-PostgreSQL is exposed on `localhost:5440` and Redis on `localhost:6380`. Migrations in `db/migrations` are applied automatically on a fresh Postgres volume; re-apply with `make migrate`.
+PostgreSQL is exposed on `localhost:5440` and Redis on `localhost:6380`. Migrations in `db/migrations` (including `0004_worker_claim.sql` for `jobs.worker_claim_id`) are applied automatically on a fresh Postgres volume; re-apply with `make migrate`.
+
+## Worker pipeline (current)
+
+The worker consumes queue jobs and persists terminal state, but it does **not sanitize or trust documents yet**:
+
+- Reads metadata-only JSON messages from Redis Stream `docsift:jobs` (group `docsift-workers`); `job_id` must be a UUID and unknown fields are rejected. Malformed or forged entries are acknowledged/dropped without a DB lookup.
+- Claims a job with a per-attempt UUID in `jobs.worker_claim_id`. Stale pending stream entries are reclaimed with `XAUTOCLAIM` after `WORKER_CLAIM_IDLE_MS` (default `300000` ms) before reading new entries. Completion/failure requires the matching claim token, an unexpired non-deleted row (`expires_at > NOW()`), and `processing` status. The worker recreates the consumer group after Redis `NOGROUP`.
+- Processes each file in a one-shot sandboxed subprocess (`docsift_worker.pipeline.runner`) with a fresh `0700` temp directory, `resource.setrlimit` caps, and a wall-clock timeout.
+- The current `run_pipeline` only validates allowed MIME types and magic bytes, then raises `not_implemented`. Valid uploads therefore finish as `status: "failed"` with `error_code: "not_implemented"`, emitting failed `progress` and `done` events. No `clean`, `xray`, or `markdown` artifacts are produced yet, and there is no `ALLOW` verdict path.
+- On completion (landing with A4+ pipeline code), writes the JSON report to `report/<job_id>/<claim_token>.json` before committing the job, findings, and metrics. When `delete_raw_immediately` is set, raw bytes are deleted only after the terminal DB commit, then `raw_object_key` is cleared. Skipped/lost-claim attempts delete their report key; stale reclaims and deleted jobs clean up the previous claim's report key.
+- Publishes `progress`, `finding`, and `done` events on `docsift:job:<job_id>:events` per `contracts/sse-events.md`. Storage uses R2 only when all four `R2_*` vars are set; otherwise it uses the same local-disk fallback as the gateway.
+- Worker config env vars include `DATABASE_URL`, `REDIS_URL`, `LOCAL_STORAGE_PATH`, `WORKER_CONSUMER_NAME`, `WORKER_CLAIM_IDLE_MS`, `WORKER_POLL_BLOCK_MS`, `WORKER_MAX_INPUT_BYTES`, and the `SANDBOX_*` limits.
 
 ## Implemented API
 
@@ -103,12 +115,14 @@ Run the worker tests:
 ```bash
 cd apps/worker
 uv run --extra dev pytest
+uvx ruff check .
 ```
 
 ## Honest security limits (current)
 
 - DocSift does not claim to be "100% immune" to prompt injection or document attacks. Detection is best-effort; outputs should still be treated as untrusted.
-- Upload intake exists, but no document sanitization, CDR, or AI audit pipeline exists yet (Phase 2+). The worker only checks Redis connectivity.
+- Upload intake, queue consumption, job claiming/recovery, terminal persistence, and SSE event publishing exist, but no document sanitization, CDR, or AI audit pipeline exists yet (A4+). Valid uploads currently fail with `error_code: "not_implemented"`; nothing is returned as safe or sanitized.
+- Worker claim recovery is at-least-once: a job idle longer than `WORKER_CLAIM_IDLE_MS` can be reclaimed and processed concurrently, though the claim token ensures only one attempt can commit. Files in the sandbox are untrusted and should not be relied on for production sanitization until the detector and CDR pipeline lands.
 - The TTL sweeper runs inside the gateway process; if the gateway is not running, expired objects are not purged (configure an R2 lifecycle rule as a safety net).
 - Rate limiting fails **open** when Redis is unreachable (logged as `ratelimit.backend_error`) so auth stays available; switch to fail-closed if abuse becomes a concern.
 - Client IP rate limits use the direct TCP peer address; `X-Forwarded-For` / `X-Real-IP` are ignored. Behind a reverse proxy, all clients share the proxy's IP and rate limits until trusted-proxy support is added.

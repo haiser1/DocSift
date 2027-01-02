@@ -8,6 +8,10 @@ version = "0.1.0"
 description = "DocSift isolated document sanitizer worker"
 requires-python = ">=3.12"
 dependencies = [
+    "boto3>=1.35",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
     "redis>=5.0",
 ]
 
@@ -17,7 +21,10 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["app"]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
