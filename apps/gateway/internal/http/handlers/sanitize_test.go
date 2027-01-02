@@ -19,6 +19,7 @@ import (
 	"github.com/docsift/gateway/internal/model"
 	"github.com/docsift/gateway/internal/queue"
 	"github.com/docsift/gateway/internal/security"
+	"github.com/docsift/gateway/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -81,6 +82,19 @@ func (f *fakeObjectStore) Put(_ context.Context, key string, r io.Reader, size i
 	copied := append([]byte(nil), data...)
 	f.puts = append(f.puts, putCall{key: key, data: copied, contentType: contentType})
 	return nil
+}
+
+func (f *fakeObjectStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	for _, put := range f.puts {
+		if put.key == key {
+			return io.NopCloser(bytes.NewReader(put.data)), nil
+		}
+	}
+	return nil, storage.ErrNotFound
+}
+
+func (f *fakeObjectStore) PresignGet(context.Context, string, time.Duration) (string, error) {
+	return "", nil
 }
 
 func (f *fakeObjectStore) Delete(_ context.Context, key string) error {

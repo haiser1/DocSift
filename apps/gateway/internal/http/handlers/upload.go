@@ -18,6 +18,7 @@ import (
 	"github.com/docsift/gateway/internal/model"
 	"github.com/docsift/gateway/internal/queue"
 	"github.com/docsift/gateway/internal/security"
+	"github.com/docsift/gateway/internal/storage"
 )
 
 const (
@@ -49,7 +50,9 @@ type JobStore interface {
 type ObjectStore interface {
 	Backend() string
 	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
+	PresignGet(ctx context.Context, key string, expiry time.Duration) (string, error)
 }
 
 type JobEnqueuer interface {
@@ -251,7 +254,7 @@ func deleteObjectBestEffort(store ObjectStore, key string, logger *slog.Logger) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := store.Delete(ctx, key); err != nil {
+	if err := store.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		if logger != nil {
 			logger.Warn("upload.cleanup_failed", "error", err)
 		}

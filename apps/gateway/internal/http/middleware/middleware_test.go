@@ -497,3 +497,62 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Errorf("Cache-Control set on /healthz: %q", rec2.Header().Get("Cache-Control"))
 	}
 }
+
+func TestOptionalAuth(t *testing.T) {
+	tokens := security.NewTokenManager([]byte(strings.Repeat("k", 32)), 15*time.Minute)
+	jwt, err := tokens.IssueAccess("user-1", "alice@example.com", "Alice", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, prefix, _, err := security.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeAPIKeyStore{principal: model.APIKeyPrincipal{
+		APIKeyID:     "key-1",
+		KeyPrefix:    prefix,
+		RateLimitRPM: 10,
+		User:         model.User{ID: "key-user"},
+	}}
+	limiter, _ := newRateLimiter(t)
+	var gotUser string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser = ""
+		if user, ok := UserFromContext(r.Context()); ok {
+			gotUser = user.ID
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := OptionalAuth(tokens, store, limiter, discardLogger())(next)
+
+	run := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := run(httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)); rec.Code != http.StatusOK || gotUser != "" {
+		t.Errorf("no credentials: status=%d user=%q", rec.Code, gotUser)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req.AddCookie(&http.Cookie{Name: security.AccessCookieName, Value: jwt})
+	if rec := run(req); rec.Code != http.StatusOK || gotUser != "user-1" {
+		t.Errorf("jwt cookie: status=%d user=%q", rec.Code, gotUser)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req.Header.Set("X-API-Key", full)
+	if rec := run(req); rec.Code != http.StatusOK || gotUser != "key-user" {
+		t.Errorf("api key: status=%d user=%q", rec.Code, gotUser)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req.Header.Set("X-Job-Token", "demo")
+	req.Header.Set("Authorization", "Bearer not-a-jwt")
+	if rec := run(req); rec.Code != http.StatusOK || gotUser != "" {
+		t.Errorf("invalid jwt with demo token: status=%d user=%q", rec.Code, gotUser)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req.Header.Set("X-API-Key", "ds_live_short")
+	if rec := run(req); rec.Code != http.StatusUnauthorized || decodeError(t, rec).Error.Code != "invalid_api_key" {
+		t.Errorf("malformed api key: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

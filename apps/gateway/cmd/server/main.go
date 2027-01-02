@@ -110,6 +110,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		APIKeys:      handlers.NewAPIKeys(store, logger),
 		Sanitize:     handlers.NewSanitize(store, objectStore, producer, cfg.DefaultTTLHours, logger),
 		DemoSanitize: handlers.NewDemoSanitize(store, objectStore, producer, cfg.DefaultTTLHours, logger),
+		Jobs:         handlers.NewJobs(store, objectStore, rdb, logger),
 		Health: &handlers.Health{
 			DB:      store,
 			Redis:   redisPinger{client: rdb},

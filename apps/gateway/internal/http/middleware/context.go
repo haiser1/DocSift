@@ -22,6 +22,10 @@ func UserFromContext(ctx context.Context) (model.User, bool) {
 	return user, ok
 }
 
+func WithAPIKey(ctx context.Context, principal model.APIKeyPrincipal) context.Context {
+	return withAPIKey(ctx, principal)
+}
+
 func withAPIKey(ctx context.Context, principal model.APIKeyPrincipal) context.Context {
 	return context.WithValue(ctx, apiKeyContextKey, principal)
 }
