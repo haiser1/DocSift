@@ -12,9 +12,9 @@ RUN groupadd --gid 10001 app \
     && chmod 700 /data/docsift-storage
 
 COPY pyproject.toml ./
-COPY app ./app
+COPY src ./src
 RUN pip install --no-cache-dir .
 
 USER app
 
-CMD ["python", "-m", "app.main"]
+CMD ["python", "-m", "docsift_worker.main"]
